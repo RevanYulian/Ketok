@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../l10n/app_localizations.dart';
 import '../services/ketok_order_repository.dart';
 import '../widgets/ketok_colors.dart';
+import '../widgets/midtrans_payment_sheet.dart';
 import 'app.dart';
 import 'chat_screen.dart';
 import 'estimasi_detail_screen.dart';
@@ -18,11 +20,34 @@ class PesananScreen extends StatefulWidget {
 class _PesananScreenState extends State<PesananScreen> {
   late Future<List<KetokOrder>> _ordersFuture;
   String _filter = 'all';
+  RealtimeChannel? _realtimeChannel;
 
   @override
   void initState() {
     super.initState();
     _ordersFuture = KetokOrderRepository().getOrders();
+    _subscribeRealtime();
+  }
+
+  void _subscribeRealtime() {
+    _realtimeChannel = Supabase.instance.client
+        .channel('pelanggan_pesanan_channel')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'pesanan',
+          callback: (payload) {
+            debugPrint('Realtime pesanan changed for customer: ${payload.eventType}');
+            if (mounted) _refreshOrders();
+          },
+        )
+        .subscribe();
+  }
+
+  @override
+  void dispose() {
+    _realtimeChannel?.unsubscribe();
+    super.dispose();
   }
 
   void _refreshOrders() {
@@ -34,6 +59,105 @@ class _PesananScreenState extends State<PesananScreen> {
   Future<void> _handleRefresh() async {
     _refreshOrders();
     await _ordersFuture;
+  }
+
+  Future<void> _toggleOrderStar(KetokOrder order) async {
+    final orderId = order.id;
+    if (orderId == null) return;
+    final isIndo = context.l10n.isIndonesian;
+    final nextStar = !order.dibintangiPelanggan;
+    try {
+      await KetokOrderRepository().toggleOrderStar(orderId, nextStar);
+      if (!mounted) return;
+      _refreshOrders();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            nextStar
+                ? (isIndo
+                    ? 'Pesanan ${order.invoice} ditandai bintang.'
+                    : 'Order ${order.invoice} starred.')
+                : (isIndo
+                    ? 'Bintang pesanan ${order.invoice} dihapus.'
+                    : 'Star removed from ${order.invoice}.'),
+          ),
+          backgroundColor: const Color(0xFF0F172A),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            isIndo
+                ? 'Gagal memperbarui bintang: $e'
+                : 'Failed to update star: $e',
+          ),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  void _showOrderActionsSheet(KetokOrder order) {
+    final isIndo = context.l10n.isIndonesian;
+    final isStarred = order.dibintangiPelanggan;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 38,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: Colors.grey.shade300,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                '${order.invoice} • ${order.title}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF64748B),
+                ),
+              ),
+              const SizedBox(height: 8),
+              ListTile(
+                leading: Icon(
+                  isStarred ? Icons.star_rounded : Icons.star_outline_rounded,
+                  color: const Color(0xFFF59E0B),
+                ),
+                title: Text(
+                  isStarred
+                      ? (isIndo ? 'Hapus Bintang' : 'Remove Star')
+                      : (isIndo ? 'Bintangi Pesanan' : 'Star Order'),
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _toggleOrderStar(order);
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -64,6 +188,9 @@ class _PesananScreenState extends State<PesananScreen> {
                         (order) => _OrderCard(
                           order: order,
                           onRefresh: _refreshOrders,
+                          onLongPress: order.id != null
+                              ? () => _showOrderActionsSheet(order)
+                              : null,
                         ),
                       ),
                       if (orders.isEmpty) const _EmptyOrders(),
@@ -82,11 +209,17 @@ class _PesananScreenState extends State<PesananScreen> {
     if (_filter == 'all' || _filter == 'Semua') {
       return orders;
     }
+    if (_filter == 'unpaid' || _filter == 'Belum Bayar') {
+      return orders.where((order) => order.isUnpaid).toList();
+    }
     if (_filter == 'active' || _filter == 'Berjalan') {
-      return orders.where((order) => order.isActive).toList();
+      return orders.where((order) => order.isActive && !order.isUnpaid).toList();
     }
     if (_filter == 'completed' || _filter == 'Selesai') {
       return orders.where((order) => order.status == 'selesai').toList();
+    }
+    if (_filter == 'starred' || _filter == 'Berbintang') {
+      return orders.where((order) => order.dibintangiPelanggan).toList();
     }
     return orders.where((order) => order.status == 'dibatalkan').toList();
   }
@@ -102,59 +235,51 @@ class _FilterChips extends StatelessWidget {
     final l10n = context.l10n;
     final options = [
       ('all', l10n.tabAll),
+      ('unpaid', l10n.isIndonesian ? 'Belum Bayar' : 'Unpaid'),
       ('active', l10n.tabInProgress),
       ('completed', l10n.tabCompleted),
       ('cancelled', l10n.tabCancelled),
+      ('starred', l10n.isIndonesian ? 'Berbintang' : 'Starred'),
     ];
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      width: double.infinity,
       decoration: const BoxDecoration(
         color: Colors.white,
         border: Border(bottom: BorderSide(color: Color(0xFFE5E7EB))),
       ),
-      child: Row(
-        children: options
-            .map(
-              (opt) => Expanded(
-                child: Padding(
-                  padding: EdgeInsets.only(right: opt.$1 == 'cancelled' ? 0 : 8),
-                  child: ChoiceChip(
-                    label: SizedBox(
-                      width: double.infinity,
-                      child: Text(
-                        opt.$2,
-                        textAlign: TextAlign.center,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    selected: selected == opt.$1 || selected == opt.$2,
-                    onSelected: (_) => onSelected(opt.$1),
-                    showCheckmark: false,
-                    labelStyle: TextStyle(
-                      color: (selected == opt.$1 || selected == opt.$2)
-                          ? Colors.white
-                          : KetokColors.textMuted,
-                      fontSize: 11,
-                      fontWeight: (selected == opt.$1 || selected == opt.$2)
-                          ? FontWeight.w700
-                          : FontWeight.w500,
-                    ),
-                    backgroundColor: KetokColors.surfaceLow,
-                    selectedColor: KetokColors.primary,
-                    side: BorderSide.none,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(22),
-                    ),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 4,
-                      vertical: 7,
-                    ),
-                  ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: Row(
+          children: options.map((opt) {
+            final isSelected = selected == opt.$1 || selected == opt.$2;
+            return Padding(
+              padding: EdgeInsets.only(right: opt.$1 == 'starred' ? 0 : 8),
+              child: ChoiceChip(
+                label: Text(opt.$2),
+                selected: isSelected,
+                onSelected: (_) => onSelected(opt.$1),
+                showCheckmark: false,
+                labelStyle: TextStyle(
+                  color: isSelected ? Colors.white : KetokColors.textMuted,
+                  fontSize: 11.5,
+                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                ),
+                backgroundColor: KetokColors.surfaceLow,
+                selectedColor: KetokColors.primary,
+                side: BorderSide.none,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(22),
+                ),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 7,
                 ),
               ),
-            )
-            .toList(),
+            );
+          }).toList(),
+        ),
       ),
     );
   }
@@ -163,8 +288,13 @@ class _FilterChips extends StatelessWidget {
 class _OrderCard extends StatelessWidget {
   final KetokOrder order;
   final VoidCallback? onRefresh;
+  final VoidCallback? onLongPress;
 
-  const _OrderCard({required this.order, this.onRefresh});
+  const _OrderCard({
+    required this.order,
+    this.onRefresh,
+    this.onLongPress,
+  });
 
   void _openDetail(BuildContext context) {
     Navigator.push(
@@ -181,7 +311,9 @@ class _OrderCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final statusColor = order.status == 'selesai'
+    final statusColor = order.isUnpaid
+        ? const Color(0xFFD97706)
+        : order.status == 'selesai'
         ? KetokColors.success
         : order.status == 'dibatalkan'
         ? Colors.redAccent
@@ -191,11 +323,16 @@ class _OrderCard extends StatelessWidget {
       elevation: 0,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(18),
-        side: const BorderSide(color: Color(0xFFE5E7EB)),
+        side: BorderSide(
+          color: order.isUnpaid
+              ? const Color(0xFFFDE68A)
+              : const Color(0xFFE5E7EB),
+        ),
       ),
       margin: const EdgeInsets.only(bottom: 14),
       child: InkWell(
         onTap: () => _openDetail(context),
+        onLongPress: onLongPress,
         borderRadius: BorderRadius.circular(18),
         child: Padding(
           padding: const EdgeInsets.all(16),
@@ -205,7 +342,9 @@ class _OrderCard extends StatelessWidget {
             Row(
               children: [
                 Icon(
-                  order.status == 'selesai'
+                  order.isUnpaid
+                      ? Icons.payments_outlined
+                      : order.status == 'selesai'
                       ? Icons.check_circle_outline
                       : Icons.access_time_rounded,
                   color: statusColor,
@@ -220,6 +359,14 @@ class _OrderCard extends StatelessWidget {
                   ),
                 ),
                 const Spacer(),
+                if (order.dibintangiPelanggan) ...[
+                  const Icon(
+                    Icons.star_rounded,
+                    size: 18,
+                    color: Color(0xFFF59E0B),
+                  ),
+                  const SizedBox(width: 6),
+                ],
                 Flexible(
                   child: Text(
                     order.invoice,
@@ -241,7 +388,20 @@ class _OrderCard extends StatelessWidget {
                     color: KetokColors.surfaceLow,
                     borderRadius: BorderRadius.circular(9),
                   ),
-                  child: Icon(order.icon, size: 30),
+                  child: order.servicePhotoUrl != null &&
+                          order.servicePhotoUrl!.isNotEmpty
+                      ? ClipRRect(
+                          borderRadius: BorderRadius.circular(9),
+                          child: Image.network(
+                            order.servicePhotoUrl!,
+                            width: 66,
+                            height: 66,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) =>
+                                Icon(order.icon, size: 30),
+                          ),
+                        )
+                      : Icon(order.icon, size: 30),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -297,7 +457,32 @@ class _OrderCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 12),
-            if (order.approvalStatus == 'menunggu_estimasi') ...[
+            if (order.isUnpaid) ...[
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                margin: const EdgeInsets.only(bottom: 12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFFBEB),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFFDE68A)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.payments_outlined, size: 16, color: Color(0xFFD97706)),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        l10n.isIndonesian
+                            ? 'Pesanan belum dibayar. Selesaikan pembayaran agar teknisi dapat memproses pesanan.'
+                            : 'Order is unpaid. Complete payment so technician can proceed.',
+                        style: const TextStyle(fontSize: 11, color: Color(0xFF92400E)),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ] else if (order.approvalStatus == 'menunggu_estimasi') ...[
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -395,9 +580,13 @@ class _OrderCard extends StatelessWidget {
                         ),
                         icon: const Icon(Icons.assignment_outlined, size: 16),
                         label: Text(
-                          l10n.isIndonesian
-                              ? 'Lihat Detail Estimasi & Konfirmasi'
-                              : 'View Estimation Details & Confirm',
+                          order.isEstimationPendingPayment
+                              ? (l10n.isIndonesian
+                                  ? 'Lanjutkan Bayar Estimasi (Midtrans)'
+                                  : 'Continue Estimation Payment')
+                              : (l10n.isIndonesian
+                                  ? 'Lihat Estimasi & Bayar'
+                                  : 'View Estimate & Pay'),
                           style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
                         ),
                       ),
@@ -515,6 +704,15 @@ class _OrderCard extends StatelessWidget {
                   flex: 1,
                   child: OutlinedButton.icon(
                     onPressed: () {
+                      if (order.mitraId == null) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Mitra belum ditentukan untuk pesanan ini.'),
+                            backgroundColor: Colors.orange,
+                          ),
+                        );
+                        return;
+                      }
                       Navigator.push(
                         context,
                         MaterialPageRoute(
@@ -522,6 +720,8 @@ class _OrderCard extends StatelessWidget {
                             initialMitraName: order.mitraName,
                             initialMitraPhotoUrl: order.mitraPhotoUrl,
                             initialServiceName: order.title,
+                            initialOrderId: order.id,
+                            initialMitraId: order.mitraId,
                           ),
                         ),
                       );
@@ -543,31 +743,37 @@ class _OrderCard extends StatelessWidget {
                 ),
                 const SizedBox(width: 8),
 
-                // Tombol 3/4 (flex: 3) untuk Detail / Rating
+                // Tombol 3/4 (flex: 3) untuk Bayar Sekarang / Detail / Rating
                 Expanded(
                   flex: 3,
                   child: FilledButton.icon(
-                    onPressed: () => _openDetail(context),
+                    onPressed: order.isUnpaid
+                        ? () => resumeOrderPayment(
+                              context: context,
+                              order: order,
+                              onUpdated: onRefresh,
+                            )
+                        : () => _openDetail(context),
                     icon: Icon(
-                      order.status == 'selesai'
-                          ? (order.hasReviewed
-                              ? Icons.star_rounded
-                              : Icons.star_outline_rounded)
+                      order.isUnpaid
+                          ? Icons.payment_rounded
+                          : (order.status == 'selesai' && !order.hasReviewed)
+                          ? Icons.star_outline_rounded
                           : Icons.receipt_long_rounded,
                       size: 18,
-                      color: order.status == 'selesai'
+                      color: (!order.isUnpaid &&
+                              order.status == 'selesai' &&
+                              !order.hasReviewed)
                           ? Colors.amber
                           : Colors.white,
                     ),
                     label: Text(
-                      order.status == 'selesai'
-                          ? (order.hasReviewed
-                              ? (l10n.isIndonesian
-                                  ? 'Ulasan (★ ${order.rating}) • Detail'
-                                  : 'Review (★ ${order.rating}) • Details')
-                              : (l10n.isIndonesian
-                                  ? 'Beri Rating & Ulasan'
-                                  : 'Leave Rating & Review'))
+                      order.isUnpaid
+                          ? (l10n.isIndonesian ? 'Bayar Sekarang' : 'Pay Now')
+                          : (order.status == 'selesai' && !order.hasReviewed)
+                          ? (l10n.isIndonesian
+                              ? 'Beri Rating & Ulasan'
+                              : 'Leave Rating & Review')
                           : (l10n.isIndonesian
                               ? 'Detail Pesanan'
                               : 'Order Details'),
@@ -577,7 +783,9 @@ class _OrderCard extends StatelessWidget {
                       ),
                     ),
                     style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFF171717),
+                      backgroundColor: order.isUnpaid
+                          ? const Color(0xFFD97706)
+                          : const Color(0xFF171717),
                       foregroundColor: Colors.white,
                       padding: const EdgeInsets.symmetric(vertical: 12),
                       shape: RoundedRectangleBorder(

@@ -10,7 +10,6 @@ import '../widgets/profile_avatar.dart';
 import 'app.dart';
 import 'profile/edit_profil_screen.dart';
 import 'profile/alamat_tersimpan_screen.dart';
-import 'profile/metode_pembayaran_screen.dart';
 import 'profile/voucher_promo_screen.dart';
 import 'profile/ubah_sandi_screen.dart';
 import 'profile/bantuan_screen.dart';
@@ -389,8 +388,12 @@ class _KetokProfileScreenState extends State<KetokProfileScreen> {
           children: [
             const KetokScreenHeader(),
             Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(16, 2, 16, 32),
+              child: RefreshIndicator(
+                onRefresh: _fetchStats,
+                color: KetokColors.primary,
+                child: SingleChildScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  padding: const EdgeInsets.fromLTRB(16, 2, 16, 32),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -408,18 +411,6 @@ class _KetokProfileScreenState extends State<KetokProfileScreen> {
                           context,
                           MaterialPageRoute(
                             builder: (_) => const AlamatTersimpanScreen(),
-                          ),
-                        ),
-                      ),
-                      _SettingItem(
-                        Icons.account_balance_wallet_outlined,
-                        l10n.ketokPayBalance,
-                        l10n.ketokPaySubtitle,
-                        badge: 'Rp 0',
-                        onTap: () => Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => const MetodePembayaranScreen(),
                           ),
                         ),
                       ),
@@ -566,6 +557,7 @@ class _KetokProfileScreenState extends State<KetokProfileScreen> {
                 ),
               ),
             ),
+          ),
           ],
         ),
       ),
@@ -692,15 +684,18 @@ class _KetokProfileScreenState extends State<KetokProfileScreen> {
         const SizedBox(width: 10),
         Expanded(
           child: _StatCard(
-            icon: Icons.account_balance_wallet_outlined,
-            value: '0',
-            label: 'KetokPay (Rp)',
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => const MetodePembayaranScreen(),
-              ),
-            ),
+            icon: Icons.confirmation_num_outlined,
+            value: '$_activeVoucherCount',
+            label: l10n.activeVouchersCountLabel,
+            onTap: () async {
+              await Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const VoucherPromoScreen(),
+                ),
+              );
+              _fetchStats();
+            },
           ),
         ),
         const SizedBox(width: 10),

@@ -143,8 +143,6 @@ class AppLocalizations {
   String get sectionHelp => isIndonesian ? 'BANTUAN & INFO KETOK' : 'HELP & ABOUT KETOK';
   String get savedAddresses => isIndonesian ? 'Alamat Tersimpan' : 'Saved Addresses';
   String get savedAddressesSubtitle => isIndonesian ? 'Kelola alamat rumah, kantor, atau lokasi kerja' : 'Manage home, office, or job locations';
-  String get ketokPayBalance => isIndonesian ? 'Saldo KetokPay' : 'KetokPay Balance';
-  String get ketokPaySubtitle => isIndonesian ? 'Pemasukan, pengeluaran & isi saldo' : 'Income, expenses & top-up';
   String get myVouchers => isIndonesian ? 'Voucher & Promo Saya' : 'My Vouchers & Promos';
   String get myVouchersSubtitle => isIndonesian ? 'Koleksi voucher promo yang Anda miliki' : 'Voucher collection you own';
   String get notificationsSetting => isIndonesian ? 'Notifikasi Pesanan & Chat' : 'Order & Chat Notifications';

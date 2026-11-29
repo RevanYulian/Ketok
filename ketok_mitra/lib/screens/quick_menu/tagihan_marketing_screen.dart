@@ -33,7 +33,7 @@ class _TagihanMarketingScreenState extends State<TagihanMarketingScreen> {
       final mitraId = await loadMitraId(client);
       final orders = await client
           .from('pesanan')
-          .select('id_pesanan, katagori_id, jadwal, status')
+          .select('id_pesanan, katagori_id, jadwal, status, catatan')
           .eq('mitra_id', mitraId)
           .order('jadwal', ascending: false);
       final loaded = <Map<String, dynamic>>[];
@@ -49,10 +49,16 @@ class _TagihanMarketingScreenState extends State<TagihanMarketingScreen> {
             .select('nama_katagori')
             .eq('id_katagori', order['katagori_id'])
             .maybeSingle();
+        final rawCategory =
+            category?['nama_katagori'] as String? ?? 'Layanan Ketok';
+        final serviceName = extractServiceName(
+          order['catatan'] as String?,
+          rawCategory,
+        );
         loaded.add({
           ...Map<String, dynamic>.from(order),
           ...Map<String, dynamic>.from(invoice),
-          'category_name': category?['nama_katagori'] ?? 'Layanan Ketok',
+          'category_name': serviceName,
         });
       }
       if (!mounted) return;
@@ -73,7 +79,7 @@ class _TagihanMarketingScreenState extends State<TagihanMarketingScreen> {
   Widget build(BuildContext context) {
     final isIndo = context.l10n.isIndonesian;
     return QuickMenuScaffold(
-      title: isIndo ? 'Tagihan Marketing' : 'Commission Bills',
+      title: context.l10n.quickMenuMarketing,
       icon: Icons.receipt_long_outlined,
       onRefresh: _loadInvoices,
       child: QuickMenuContent(
@@ -83,10 +89,10 @@ class _TagihanMarketingScreenState extends State<TagihanMarketingScreen> {
         child: _invoices.isEmpty
             ? QuickMenuEmptyState(
                 icon: Icons.receipt_long_outlined,
-                title: isIndo ? 'Belum ada tagihan' : 'No bills yet',
+                title: isIndo ? 'Belum ada tagihan komisi' : 'No commission bills yet',
                 subtitle: isIndo
-                    ? 'Data tagihan akan tampil setelah tersedia di database.'
-                    : 'Billing data will appear once available in the database.',
+                    ? 'Rincian nominal pesanan dan komisi platform akan tampil di sini.'
+                    : 'Order amounts and platform commission details will appear here.',
               )
             : ListView.separated(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
@@ -100,8 +106,13 @@ class _TagihanMarketingScreenState extends State<TagihanMarketingScreen> {
 
   Widget _buildInvoice(Map<String, dynamic> invoice, bool isIndo) {
     final paid = invoice['status_bayar'] == 'lunas';
+    final rawAmount = invoice['jumlah_biaya'];
+    final orderTotal = rawAmount is num ? rawAmount.toDouble() : 0.0;
+    final platformCommission = (orderTotal * 0.10).round();
+
     return QuickMenuCard(
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
             width: 44,
@@ -132,14 +143,28 @@ class _TagihanMarketingScreenState extends State<TagihanMarketingScreen> {
                     fontSize: 12,
                   ),
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 8),
                 Text(
-                  formatQuickMenuCurrency(invoice['jumlah_biaya'], isIndo),
-                  style: const TextStyle(fontWeight: FontWeight.w800),
+                  '${isIndo ? 'Nominal Pesanan' : 'Order Amount'}: ${formatQuickMenuCurrency(rawAmount, isIndo)}',
+                  style: const TextStyle(
+                    color: KetokColors.onSurfaceVariant,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  '${isIndo ? 'Komisi Platform (10%)' : 'Platform Commission (10%)'}: ${formatQuickMenuCurrency(platformCommission, isIndo)}',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 13.5,
+                    color: KetokColors.darkPrimary,
+                  ),
                 ),
               ],
             ),
           ),
+          const SizedBox(width: 8),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
             decoration: BoxDecoration(

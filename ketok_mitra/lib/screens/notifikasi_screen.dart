@@ -17,11 +17,33 @@ class _NotifikasiScreenState extends State<NotifikasiScreen> {
   bool _loading = true;
   String? _errorMessage;
   List<_AppNotification> _notifications = [];
+  RealtimeChannel? _realtimeChannel;
 
   @override
   void initState() {
     super.initState();
     _loadNotifications();
+  }
+
+  @override
+  void dispose() {
+    _realtimeChannel?.unsubscribe();
+    super.dispose();
+  }
+
+  void _subscribeRealtime(int userId) {
+    if (_realtimeChannel != null) return;
+    _realtimeChannel = Supabase.instance.client
+        .channel('mitra_notifikasi_screen_$userId')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'notifikasi',
+          callback: (payload) {
+            if (mounted) _loadNotifications();
+          },
+        )
+        .subscribe();
   }
 
   Future<void> _loadNotifications() async {
@@ -37,6 +59,7 @@ class _NotifikasiScreenState extends State<NotifikasiScreen> {
       if (user == null) throw Exception('Data mitra tidak ditemukan.');
 
       final userId = user['id_user'] as int;
+      _subscribeRealtime(userId);
       final notifications = <_AppNotification>[];
 
       // 1. Ambil notifikasi dari tabel 'notifikasi'
@@ -425,10 +448,32 @@ class _NotifikasiScreenState extends State<NotifikasiScreen> {
                   ),
                 )
               : RefreshIndicator(
+                  color: KetokColors.darkPrimary,
                   onRefresh: _loadNotifications,
-                  child: ListView.separated(
-                    padding: const EdgeInsets.all(16),
-                    itemCount: _notifications.length,
+                  child: _notifications.isEmpty
+                      ? ListView(
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          children: [
+                            SizedBox(height: MediaQuery.of(context).size.height * 0.25),
+                            Center(
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(Icons.notifications_off_outlined, size: 54, color: Colors.grey.shade400),
+                                  const SizedBox(height: 12),
+                                  Text(
+                                    isIndo ? 'Belum ada notifikasi' : 'No notifications yet',
+                                    style: TextStyle(color: Colors.grey.shade600, fontSize: 15),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        )
+                      : ListView.separated(
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          padding: const EdgeInsets.all(16),
+                          itemCount: _notifications.length,
                     separatorBuilder: (_, _) => const SizedBox(height: 10),
                     itemBuilder: (_, index) {
                       final notification = _notifications[index];

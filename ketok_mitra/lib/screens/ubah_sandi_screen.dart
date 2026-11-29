@@ -98,8 +98,12 @@ class _UbahSandiScreenState extends State<UbahSandiScreen> {
         backgroundColor: Colors.white,
         surfaceTintColor: Colors.transparent,
       ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(24.0),
+      body: RefreshIndicator(
+        onRefresh: () async => Future.delayed(const Duration(milliseconds: 300)),
+        color: KetokColors.darkPrimary,
+        child: SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(24.0),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -156,8 +160,9 @@ class _UbahSandiScreenState extends State<UbahSandiScreen> {
           ],
         ),
       ),
-    );
-  }
+    ),
+  );
+}
 
   Widget _buildTextField({
     required TextEditingController controller,

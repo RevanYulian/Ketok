@@ -118,13 +118,6 @@ class _SemuaKategoriScreenState extends State<SemuaKategoriScreen> {
             color: Color(0xFF1E293B),
           ),
         ),
-        actions: [
-          IconButton(
-            onPressed: _refresh,
-            icon: const Icon(Icons.refresh_rounded),
-            tooltip: isIndo ? 'Muat ulang' : 'Refresh',
-          ),
-        ],
       ),
       body: SafeArea(
         child: FutureBuilder<List<_CategoryItem>>(

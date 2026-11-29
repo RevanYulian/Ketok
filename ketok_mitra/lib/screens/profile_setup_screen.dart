@@ -222,19 +222,23 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
           .eq('auth_uid', authUser.id);
 
       // 3. Pastikan record mitra_profil ada
-      final existingMitra = await client
-          .from('mitra_profil')
-          .select('id_profil')
-          .eq('user_id', _userId!)
-          .maybeSingle();
+      try {
+        final existingMitra = await client
+            .from('mitra_profil')
+            .select('id_profil')
+            .eq('user_id', _userId!)
+            .maybeSingle();
 
-      if (existingMitra == null) {
-        await client.from('mitra_profil').insert({
-          'user_id': _userId,
-          'status_online': false,
-          'status_verifikasi': 'belum_upload',
-          'wilayah_operasional': 'Malang Raya',
-        });
+        if (existingMitra == null) {
+          await client.from('mitra_profil').insert({
+            'user_id': _userId,
+            'status_online': false,
+            'status_verifikasi': 'belum_upload',
+            'wilayah_operasional': 'Malang Raya',
+          });
+        }
+      } catch (e) {
+        debugPrint('Warning: gagal inisialisasi mitra_profil: $e');
       }
 
       // 4. Update Supabase Auth user metadata
@@ -304,8 +308,12 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
-          : SingleChildScrollView(
-              padding: const EdgeInsets.all(20),
+          : RefreshIndicator(
+              onRefresh: _loadProfile,
+              color: KetokColors.darkPrimary,
+              child: SingleChildScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.all(20),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
@@ -535,6 +543,7 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
                 ],
               ),
             ),
+          ),
     );
   }
 }

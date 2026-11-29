@@ -3,6 +3,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'beranda_screen.dart';
 import '../l10n/app_localizations.dart';
 import '../services/app_config_service.dart';
+import '../services/google_auth_service.dart';
 import '../services/locale_service.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -150,6 +151,10 @@ class _LoginScreenState extends State<LoginScreen> {
       final authResponse = await _supabase.auth.signUp(
         email: email,
         password: password,
+        data: {
+          'full_name': nama,
+          'role': 'mitra',
+        },
       );
 
       final authUid = authResponse.user?.id;
@@ -164,13 +169,26 @@ class _LoginScreenState extends State<LoginScreen> {
 
       // Link Supabase Auth dengan profil Mitra pada skema aplikasi.
       try {
-        await _supabase.from('users').insert({
-          'nama': nama,
-          'email': email,
-          'role': 'mitra',
-          'status_mitra': 'pending',
-          'auth_uid': authUid,
-        });
+        final existingUser = await _supabase
+            .from('users')
+            .select('id_user')
+            .eq('auth_uid', authUid)
+            .maybeSingle();
+        if (existingUser != null) {
+          await _supabase.from('users').update({
+            'nama': nama,
+            'role': 'mitra',
+            'status_mitra': 'pending',
+          }).eq('id_user', existingUser['id_user']);
+        } else {
+          await _supabase.from('users').insert({
+            'nama': nama,
+            'email': email,
+            'role': 'mitra',
+            'status_mitra': 'pending',
+            'auth_uid': authUid,
+          });
+        }
       } on PostgrestException catch (e) {
         // Error spesifik dari database -- paling sering karena kolom
         // 'auth_uid' belum dibuat, atau RLS memblokir insert.
@@ -257,15 +275,34 @@ class _LoginScreenState extends State<LoginScreen> {
 
   Future<void> _handleOAuth(OAuthProvider provider) async {
     final l10n = context.l10n;
+    setState(() => _loading = true);
     try {
-      await _supabase.auth.signInWithOAuth(provider);
+      if (provider == OAuthProvider.google) {
+        await GoogleAuthService.signInWithGoogle(
+          client: _supabase,
+          mobileRedirectUrl: 'id.ketok.mitra://login-callback',
+        );
+      } else {
+        await _supabase.auth.signInWithOAuth(
+          provider,
+          redirectTo: 'id.ketok.mitra://login-callback',
+        );
+      }
+    } on AuthException catch (e) {
+      if (mounted) {
+        _showMessage(e.message, isError: true);
+      }
     } catch (e) {
-      _showMessage(
-        l10n.isIndonesian
-            ? 'Gagal login dengan ${provider.name}: $e'
-            : 'Failed to login with ${provider.name}: $e',
-        isError: true,
-      );
+      if (mounted) {
+        _showMessage(
+          l10n.isIndonesian
+              ? 'Gagal masuk dengan Google: $e'
+              : 'Failed to sign in with Google: $e',
+          isError: true,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
     }
   }
 
@@ -434,10 +471,7 @@ class _LoginScreenState extends State<LoginScreen> {
         children: [
           Expanded(child: _tabButton(l10n.login, true)),
           Expanded(
-            child: _tabButton(
-              l10n.isIndonesian ? 'Daftar Mitra' : 'Register Partner',
-              false,
-            ),
+            child: _tabButton(l10n.register, false),
           ),
         ],
       ),
@@ -676,44 +710,42 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Widget _buildOAuthButtons() {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        _oauthCircleButton(
-          assetPath: 'assets/images/google_logo.png',
-          onTap: () => _handleOAuth(OAuthProvider.google),
+    final l10n = context.l10n;
+    return SizedBox(
+      width: double.infinity,
+      height: 50,
+      child: OutlinedButton(
+        onPressed: _loading ? null : () => _handleOAuth(OAuthProvider.google),
+        style: OutlinedButton.styleFrom(
+          backgroundColor: Colors.white,
+          foregroundColor: _darkColor,
+          side: const BorderSide(color: _fieldBorderColor),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
         ),
-        const SizedBox(width: 16),
-        _oauthCircleButton(
-          assetPath: 'assets/images/apple_logo.png',
-          onTap: () => _handleOAuth(OAuthProvider.apple),
-        ),
-      ],
-    );
-  }
-
-  Widget _oauthCircleButton({
-    required String assetPath,
-    required VoidCallback onTap,
-  }) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        width: 52,
-        height: 52,
-        padding: const EdgeInsets.all(13),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          shape: BoxShape.circle,
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.06),
-              blurRadius: 6,
-              offset: const Offset(0, 2),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Image.asset(
+              'assets/images/google_logo.png',
+              width: 22,
+              height: 22,
+              fit: BoxFit.contain,
+            ),
+            const SizedBox(width: 10),
+            Text(
+              l10n.isIndonesian
+                  ? 'Lanjutkan dengan Google'
+                  : 'Continue with Google',
+              style: const TextStyle(
+                fontSize: 14.5,
+                fontWeight: FontWeight.w600,
+                color: _darkColor,
+              ),
             ),
           ],
         ),
-        child: Image.asset(assetPath, fit: BoxFit.contain),
       ),
     );
   }

@@ -73,14 +73,23 @@ class _MaintenanceScreenState extends State<MaintenanceScreen> {
         return Scaffold(
           backgroundColor: _backgroundColor,
           body: SafeArea(
-            child: Center(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 440),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
+            child: RefreshIndicator(
+              color: KetokColors.darkPrimary,
+              onRefresh: _handleRefresh,
+              child: LayoutBuilder(
+                builder: (context, constraints) => SingleChildScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minHeight: constraints.maxHeight - 64,
+                    ),
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 440),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
                       _buildLogo(config),
                       const SizedBox(height: 16),
                       Text(
@@ -279,10 +288,13 @@ class _MaintenanceScreenState extends State<MaintenanceScreen> {
               ),
             ),
           ),
-        );
-      },
-    );
-  }
+        ),
+      ),
+    ),
+  );
+},
+);
+}
 
   Widget _buildLogo(AppConfig? config) {
     final logoUrl = config?.logoUrl;

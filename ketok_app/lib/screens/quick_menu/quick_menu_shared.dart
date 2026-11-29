@@ -44,15 +44,14 @@ class QuickMenuScaffold extends StatelessWidget {
             ),
           ],
         ),
-        actions: [
-          IconButton(
-            onPressed: onRefresh,
-            icon: const Icon(Icons.refresh_rounded),
-            tooltip: isIndo ? 'Muat ulang' : 'Refresh',
-          ),
-        ],
       ),
-      body: SafeArea(child: child),
+      body: SafeArea(
+        child: RefreshIndicator(
+          onRefresh: onRefresh,
+          color: KetokColors.primary,
+          child: child,
+        ),
+      ),
     );
   }
 }

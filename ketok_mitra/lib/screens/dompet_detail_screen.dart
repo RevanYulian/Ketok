@@ -114,7 +114,9 @@ class _DompetDetailScreenState extends State<DompetDetailScreen> {
           ? Center(child: Text(_errorMessage!))
           : RefreshIndicator(
               onRefresh: _loadTransactions,
+              color: KetokColors.darkPrimary,
               child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
                 padding: const EdgeInsets.all(16),
                 children: [
                   Container(
@@ -167,7 +169,7 @@ class _DompetDetailScreenState extends State<DompetDetailScreen> {
 
   Widget _buildTransaction(Map<String, dynamic> transaction, bool isIndo) {
     final completed = transaction['status'] == 'selesai';
-    final date = DateTime.tryParse(transaction['jadwal']?.toString() ?? '');
+    final date = DateTime.tryParse(transaction['jadwal']?.toString() ?? '')?.toLocal();
     final categoryName = transaction['category_name'] as String? ??
         (isIndo ? 'Layanan Ketok' : 'Ketok Service');
     return Container(

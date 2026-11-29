@@ -25,8 +25,12 @@ class BantuanScreen extends StatelessWidget {
         surfaceTintColor: Colors.transparent,
         elevation: 0.5,
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
+      body: RefreshIndicator(
+        onRefresh: () async => AppConfigService.instance.loadConfig(),
+        color: const Color(0xFF0F172A),
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(16),
         children: [
           Text(
             isIndo ? 'PERTANYAAN SERING DIAJUKAN' : 'FREQUENTLY ASKED QUESTIONS',
@@ -51,8 +55,8 @@ class BantuanScreen extends StatelessWidget {
                 ? 'Berapa biaya kunjungan dan sistem pembayarannya?'
                 : 'What are the visit fees and payment options?',
             answer: isIndo
-                ? 'Biaya kunjungan berkisar mulai Rp 25.000 - Rp 50.000 tergantung jarak dan jenis layanan. Biaya jasa perbaikan ditentukan transparan setelah teknisi memeriksa kondisi di lokasi. Pembayaran dapat dilakukan tunai (COD) langsung ke teknisi atau non-tunai via KetokPay & QRIS.'
-                : 'Visit fees start from Rp 25,000 - Rp 50,000 depending on distance and service type. Repair service fees are determined transparently after the technician inspects on site. Payment can be made in cash (COD) directly to the technician or cashless via KetokPay & QRIS.',
+                ? 'Biaya kunjungan berkisar mulai Rp 25.000 - Rp 50.000 tergantung jarak dan jenis layanan. Biaya jasa perbaikan ditentukan transparan setelah teknisi memeriksa kondisi di lokasi. Pembayaran dapat dilakukan tunai (COD) langsung ke teknisi atau non-tunai (QRIS, Virtual Account, & E-Wallet) melalui Midtrans.'
+                : 'Visit fees start from Rp 25,000 - Rp 50,000 depending on distance and service type. Repair service fees are determined transparently after the technician inspects on site. Payment can be made in cash (COD) directly to the technician or cashless (QRIS, Virtual Account, & E-Wallet) via Midtrans.',
           ),
           _FaqItem(
             question: isIndo
@@ -191,8 +195,9 @@ class BantuanScreen extends StatelessWidget {
           ),
         ],
       ),
-    );
-  }
+    ),
+  );
+}
 }
 
 class _FaqItem extends StatelessWidget {

@@ -7,6 +7,7 @@ import 'app.dart';
 import 'maintenance_screen.dart';
 import '../l10n/app_localizations.dart';
 import '../services/app_config_service.dart';
+import '../services/google_auth_service.dart';
 import '../services/locale_service.dart';
 import '../widgets/ketok_colors.dart';
 
@@ -308,18 +309,28 @@ class _LoginScreenState extends State<_LoginScreen> {
   Future<void> _signInWith(OAuthProvider provider) async {
     setState(() => _isLoading = true);
     try {
-      await _client.auth.signInWithOAuth(provider);
+      if (provider == OAuthProvider.google) {
+        await GoogleAuthService.signInWithGoogle(
+          client: _client,
+          mobileRedirectUrl: 'id.ketok.app://login-callback',
+        );
+      } else {
+        await _client.auth.signInWithOAuth(
+          provider,
+          redirectTo: 'id.ketok.app://login-callback',
+        );
+      }
     } on AuthException catch (error) {
       if (mounted) {
         _showMessage(error.message, isError: true);
       }
-    } catch (_) {
+    } catch (error) {
       if (mounted) {
         final l10n = context.l10n;
         _showMessage(
           l10n.isIndonesian
-              ? 'Login sosial tidak tersedia saat ini.'
-              : 'Social login is not available right now.',
+              ? 'Login Google gagal: $error'
+              : 'Google sign-in failed: $error',
           isError: true,
         );
       }
@@ -745,22 +756,44 @@ class _LoginScreenState extends State<_LoginScreen> {
     );
   }
 
-  Widget _buildOAuthButtons() => Row(
-    mainAxisAlignment: MainAxisAlignment.center,
-    children: [
-      _SocialButton(
-        asset: 'assets/images/google_logo.png',
-        label: 'Google',
+  Widget _buildOAuthButtons() {
+    final l10n = context.l10n;
+    return SizedBox(
+      width: double.infinity,
+      height: 50,
+      child: OutlinedButton(
         onPressed: _isLoading ? null : () => _signInWith(OAuthProvider.google),
+        style: OutlinedButton.styleFrom(
+          backgroundColor: Colors.white,
+          foregroundColor: _darkColor,
+          side: const BorderSide(color: _fieldBorderColor),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Image.asset(
+              'assets/images/google_logo.png',
+              width: 22,
+              height: 22,
+              fit: BoxFit.contain,
+            ),
+            const SizedBox(width: 10),
+            Text(
+              l10n.googleLogin,
+              style: const TextStyle(
+                fontSize: 14.5,
+                fontWeight: FontWeight.w600,
+                color: _darkColor,
+              ),
+            ),
+          ],
+        ),
       ),
-      const SizedBox(width: 16),
-      _SocialButton(
-        asset: 'assets/images/apple_logo.png',
-        label: 'Apple',
-        onPressed: _isLoading ? null : () => _signInWith(OAuthProvider.apple),
-      ),
-    ],
-  );
+    );
+  }
 
   Widget _buildModeTabs() {
     final l10n = context.l10n;
@@ -828,46 +861,6 @@ class _ModeTab extends StatelessWidget {
               color: selected ? _LoginScreenState._darkColor : Colors.black45,
             ),
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SocialButton extends StatelessWidget {
-  final String asset;
-  final String label;
-  final VoidCallback? onPressed;
-
-  const _SocialButton({
-    required this.asset,
-    required this.label,
-    required this.onPressed,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onPressed,
-      child: Container(
-        width: 52,
-        height: 52,
-        padding: const EdgeInsets.all(13),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          shape: BoxShape.circle,
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.06),
-              blurRadius: 6,
-              offset: const Offset(0, 2),
-            ),
-          ],
-        ),
-        child: Image.asset(
-          asset,
-          fit: BoxFit.contain,
-          semanticLabel: 'Login dengan $label',
         ),
       ),
     );

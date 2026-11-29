@@ -17,11 +17,13 @@ import 'bantuan_screen.dart';
 import 'quick_menu/tagihan_marketing_screen.dart';
 import 'quick_menu/tips_mitra_screen.dart';
 import 'quick_menu/ulasan_mitra_screen.dart';
+import 'quick_menu/artikel_mitra_screen.dart';
 import 'quick_menu/tip_detail_screen.dart';
 import '../widgets/ketok_colors.dart';
 import '../widgets/ketok_app_bar.dart';
 import '../widgets/ketok_nav_bar.dart';
 import '../l10n/app_localizations.dart';
+import '../services/google_auth_service.dart';
 
 class BerandaScreen extends StatefulWidget {
   const BerandaScreen({super.key});
@@ -53,6 +55,7 @@ class _BerandaScreenState extends State<BerandaScreen> {
   int _chatCount = 0;
   List<Map<String, dynamic>> _tips = [];
   List<Map<String, dynamic>> _reviews = [];
+  RealtimeChannel? _realtimeChannel;
   SupabaseClient? get _supabase {
     try {
       return Supabase.instance.client;
@@ -81,6 +84,65 @@ class _BerandaScreenState extends State<BerandaScreen> {
     _initUserData();
   }
 
+  @override
+  void dispose() {
+    _realtimeChannel?.unsubscribe();
+    super.dispose();
+  }
+
+  void _subscribeRealtime(int userId) {
+    final client = _supabase;
+    if (client == null) return;
+    _realtimeChannel?.unsubscribe();
+    _realtimeChannel = client
+        .channel('mitra_beranda_${userId}_channel')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'pesanan',
+          callback: (payload) {
+            debugPrint('Realtime pesanan event in Beranda: ${payload.eventType}');
+            if (mounted) {
+              _loadHomeData();
+              _loadAvailableOrders();
+            }
+          },
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'chat',
+          callback: (payload) {
+            debugPrint('Realtime chat event in Beranda: ${payload.eventType}');
+            if (mounted) _loadHomeData();
+          },
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'notifikasi',
+          callback: (payload) {
+            debugPrint('Realtime notifikasi event in Beranda: ${payload.eventType}');
+            if (mounted) _checkUnreadNotifications(userId);
+          },
+        )
+        .subscribe();
+  }
+
+  Future<void> _checkUnreadNotifications(int userId) async {
+    final client = _supabase;
+    if (client == null) return;
+    try {
+      final unreadList = await client
+          .from('notifikasi')
+          .select('id_notif')
+          .eq('user_id', userId)
+          .eq('status_baca', 'belum')
+          .limit(1);
+      globalHasUnreadNotification.value = (unreadList as List).isNotEmpty;
+    } catch (_) {}
+  }
+
   Future<void> _initUserData() async {
     final client = _supabase;
     if (client == null) return;
@@ -92,28 +154,80 @@ class _BerandaScreenState extends State<BerandaScreen> {
 
       // Ambil profil custom berdasarkan UID Supabase Auth.
       try {
-        final profile = await client
+        var profile = await client
             .from('users')
-            .select('id_user, nama, nomor_telepon, alamat, foto_profil')
+            .select('id_user, nama, nomor_telepon, alamat, foto_profil, role, status_mitra')
             .eq('auth_uid', user.id)
             .maybeSingle();
+
+        // Jika login via Google/OAuth dan email sudah terdaftar sebelumnya, tautkan auth_uid
+        if (profile == null && user.email != null) {
+          final byEmail = await client
+              .from('users')
+              .select('id_user, nama, nomor_telepon, alamat, foto_profil, role, status_mitra')
+              .eq('email', user.email!)
+              .maybeSingle();
+          if (byEmail != null) {
+            await client.from('users').update({
+              'auth_uid': user.id,
+              'role': 'mitra',
+              if (byEmail['status_mitra'] == null) 'status_mitra': 'aktif',
+            }).eq('id_user', byEmail['id_user']);
+            profile = await client
+                .from('users')
+                .select('id_user, nama, nomor_telepon, alamat, foto_profil, role, status_mitra')
+                .eq('auth_uid', user.id)
+                .maybeSingle();
+          }
+        }
+
+        // Jika akun Google/OAuth baru dan belum ada di tabel users, buat otomatis
+        if (profile == null) {
+          final metaName =
+              (user.userMetadata?['full_name'] ?? user.userMetadata?['name'])
+                  ?.toString()
+                  .trim();
+          final fallbackName = (metaName != null && metaName.isNotEmpty)
+              ? metaName
+              : (user.email?.split('@').first ?? 'Mitra');
+          final avatarUrl = (user.userMetadata?['avatar_url'] ??
+                  user.userMetadata?['picture'])
+              ?.toString();
+          await client.from('users').insert({
+            'nama': fallbackName,
+            'email': user.email ?? '${user.id}@ketok.local',
+            'role': 'mitra',
+            'status_mitra': 'aktif',
+            'auth_uid': user.id,
+            if (avatarUrl != null && avatarUrl.isNotEmpty)
+              'foto_profil': avatarUrl,
+          });
+          profile = await client
+              .from('users')
+              .select('id_user, nama, nomor_telepon, alamat, foto_profil, role, status_mitra')
+              .eq('auth_uid', user.id)
+              .maybeSingle();
+        } else if (profile['role'] != 'mitra' || profile['status_mitra'] == null) {
+          // Jika akun dibuat oleh trigger Auth dengan role default 'pengguna', perbarui ke mitra
+          try {
+            await client.from('users').update({
+              'role': 'mitra',
+              if (profile['status_mitra'] == null) 'status_mitra': 'aktif',
+            }).eq('id_user', profile['id_user']);
+          } catch (_) {}
+        }
+
         if (profile == null) return;
-        final userId = profile['id_user'] as int;
-        final mitraProfile = await client
+        final resolvedProfile = profile;
+        final userId = resolvedProfile['id_user'] as int;
+        var mitraProfile = await client
             .from('mitra_profil')
             .select(
               'id_profil, status_online, katagori_id, nama_usaha, sub_kategori, provinsi, kota, kecamatan, kelurahan, status_verifikasi',
             )
             .eq('user_id', userId)
             .maybeSingle();
-        final profileComplete =
-            (profile['nama'] as String?)?.trim().isNotEmpty == true &&
-            (profile['nomor_telepon'] as String?)?.trim().isNotEmpty == true;
-        final approved =
-            (mitraProfile?['status_verifikasi'] as String?) == 'terverifikasi';
-        final approvalStatus =
-            (mitraProfile?['status_verifikasi'] as String?) ?? 'menunggu';
-            
+
         if (mitraProfile == null) {
           try {
             await client.from('mitra_profil').insert({
@@ -122,16 +236,31 @@ class _BerandaScreenState extends State<BerandaScreen> {
               'status_verifikasi': 'belum_upload',
               'wilayah_operasional': 'Malang Raya',
             });
+            mitraProfile = await client
+                .from('mitra_profil')
+                .select(
+                  'id_profil, status_online, katagori_id, nama_usaha, sub_kategori, provinsi, kota, kecamatan, kelurahan, status_verifikasi',
+                )
+                .eq('user_id', userId)
+                .maybeSingle();
           } catch (_) {}
         }
+
+        final profileComplete =
+            (resolvedProfile['nama'] as String?)?.trim().isNotEmpty == true &&
+            (resolvedProfile['nomor_telepon'] as String?)?.trim().isNotEmpty == true;
+        final approved =
+            (mitraProfile?['status_verifikasi'] as String?) == 'terverifikasi';
+        final approvalStatus =
+            (mitraProfile?['status_verifikasi'] as String?) ?? 'belum_upload';
         
         if (mounted) {
           setState(() {
             _mitraUserId = userId;
             _mitraProfileId = mitraProfile?['id_profil'] as int?;
-            _userName = profile['nama'] as String? ?? _userName;
-            _phoneNumber = profile['nomor_telepon'] as String? ?? '';
-            _photoUrl = profile['foto_profil'] as String?;
+            _userName = resolvedProfile['nama'] as String? ?? _userName;
+            _phoneNumber = resolvedProfile['nomor_telepon'] as String? ?? '';
+            _photoUrl = resolvedProfile['foto_profil'] as String?;
             _isOnline = mitraProfile?['status_online'] as bool? ?? false;
             _approvalStatus = approvalStatus;
             _profileDataComplete = profileComplete;
@@ -141,15 +270,8 @@ class _BerandaScreenState extends State<BerandaScreen> {
           await _loadAvailableOrders();
 
           // Cek status notifikasi belum dibaca dari tabel
-          try {
-            final unreadList = await client
-                .from('notifikasi')
-                .select('id_notif')
-                .eq('user_id', userId)
-                .eq('status_baca', 'belum')
-                .limit(1);
-            globalHasUnreadNotification.value = (unreadList as List).isNotEmpty;
-          } catch (_) {}
+          await _checkUnreadNotifications(userId);
+          _subscribeRealtime(userId);
         }
       } catch (_) {
         // Fallback jika belum tersinkron
@@ -172,17 +294,17 @@ class _BerandaScreenState extends State<BerandaScreen> {
           .from('pesanan')
           .select('id_pesanan, pengguna_id, status, jadwal')
           .eq('mitra_id', _mitraUserId!);
+      final allCompletedOrders = orders.where((order) => order['status'] == 'selesai').toList();
+      final allCompletedIds = allCompletedOrders.map((order) => order['id_pesanan']).toList();
+
       final completedOrders = orders.where((order) {
         final scheduledAt = DateTime.tryParse(
           order['jadwal']?.toString() ?? '',
-        );
+        )?.toLocal();
         return order['status'] == 'selesai' &&
             scheduledAt != null &&
             !scheduledAt.isBefore(monthStart);
       }).toList();
-      final completedIds = completedOrders
-          .map((order) => order['id_pesanan'])
-          .toList();
       var income = 0.0;
       var tagihan = 0;
       for (final order in completedOrders) {
@@ -202,16 +324,16 @@ class _BerandaScreenState extends State<BerandaScreen> {
       
       final activeOrders = orders.where((o) => ['diproses', 'menuju_lokasi', 'dikerjakan'].contains(o['status'])).length;
 
-      final reviews = completedIds.isEmpty
+      final reviews = allCompletedIds.isEmpty
           ? <dynamic>[]
           : await client
                 .from('ulasan')
                 .select('id_ulasan, pesanan_id, rating, komentar')
-                .inFilter('pesanan_id', completedIds)
+                .inFilter('pesanan_id', allCompletedIds)
                 .order('id_ulasan', ascending: false);
       final reviewRows = <Map<String, dynamic>>[];
       for (final review in reviews.take(3)) {
-        final order = completedOrders.firstWhere(
+        final order = allCompletedOrders.firstWhere(
           (item) => item['id_pesanan'] == review['pesanan_id'],
           orElse: () => <String, dynamic>{},
         );
@@ -265,10 +387,22 @@ class _BerandaScreenState extends State<BerandaScreen> {
         } catch (_) {}
       }
 
+      int unreadChatCount = 0;
+      if (_mitraUserId != null) {
+        try {
+          final unreadRows = await client
+              .from('chat')
+              .select('id_chat')
+              .eq('penerima_id', _mitraUserId!)
+              .eq('sudah_dibaca', false);
+          unreadChatCount = unreadRows.length;
+        } catch (_) {}
+      }
+
       if (!mounted) return;
       setState(() {
         _monthlyIncome = income;
-        _completedOrderCount = completedOrders.length;
+        _completedOrderCount = allCompletedOrders.length;
         _reviewCount = reviews.length;
         _unreadReviewCount = unreadReviews;
         _latestReviewMaxId = maxReviewId;
@@ -277,7 +411,7 @@ class _BerandaScreenState extends State<BerandaScreen> {
             : ratings.reduce((a, b) => a + b) / ratings.length;
         _tagihanMarketingCount = tagihan;
         _activeOrdersCount = activeOrders;
-        _chatCount = activeOrders; // Asumsi: ada 1 chat room per active order
+        _chatCount = unreadChatCount;
         _reviews = reviewRows;
         _tips = tipRows.map((row) => Map<String, dynamic>.from(row)).toList();
         _loadingHomeData = false;
@@ -347,7 +481,7 @@ class _BerandaScreenState extends State<BerandaScreen> {
           )
           .eq('mitra_id', _mitraUserId!)
           .inFilter('status', ['diproses', 'menuju_lokasi', 'dikerjakan'])
-          .order('jadwal', ascending: false)
+          .order('id_pesanan', ascending: false)
           .limit(10);
 
       final orders = <Map<String, dynamic>>[];
@@ -398,89 +532,20 @@ class _BerandaScreenState extends State<BerandaScreen> {
     }
   }
 
-  Future<void> _openOrderDetail(
-    Map<String, dynamic> order, {
-    bool openEstimasi = false,
-  }) async {
+  Future<void> _openOrderDetail(Map<String, dynamic> order) async {
     await Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => PesananDetailScreen(
           order: order,
-          openEstimasiOnStart: openEstimasi,
-          onComplete: () async => _loadAvailableOrders(),
+          onComplete: () async {
+            await _loadAvailableOrders();
+            await _loadHomeData();
+          },
         ),
       ),
     );
-    _loadAvailableOrders();
-  }
-
-  Future<void> _declineOrder(Map<String, dynamic> order) async {
-    final l10n = context.l10n;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(l10n.isIndonesian ? 'Tolak Pesanan?' : 'Decline Order?'),
-        content: Text(
-          l10n.isIndonesian
-              ? 'Apakah Anda yakin ingin menolak pesanan ini? Pesanan akan dibatalkan.'
-              : 'Are you sure you want to decline this order? The order will be cancelled.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(l10n.cancel),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.red,
-              foregroundColor: Colors.white,
-            ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(l10n.isIndonesian ? 'Ya, Tolak' : 'Yes, Decline'),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmed != true) return;
-
-    final client = _supabase;
-    if (client == null) return;
-
-    try {
-      await client
-          .from('pesanan')
-          .update({'status': 'dibatalkan'})
-          .eq('id_pesanan', order['id_pesanan']);
-
-      if (!mounted) return;
-      setState(() {
-        _availableOrders.removeWhere(
-          (item) => item['id_pesanan'] == order['id_pesanan'],
-        );
-      });
-      _showOrderMessage(
-        l10n.isIndonesian
-            ? 'Pesanan telah ditolak dan dibatalkan.'
-            : 'Order has been declined and cancelled.',
-      );
-    } catch (error) {
-      _showOrderMessage(
-        l10n.isIndonesian ? 'Gagal menolak pesanan: $error' : 'Failed to decline order: $error',
-        error: true,
-      );
-    }
-  }
-
-  void _showOrderMessage(String message, {bool error = false}) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        backgroundColor: error ? Colors.red.shade700 : null,
-      ),
-    );
+    await Future.wait([_loadAvailableOrders(), _loadHomeData()]);
   }
 
   Future<void> _toggleOnlineStatus() async {
@@ -560,6 +625,7 @@ class _BerandaScreenState extends State<BerandaScreen> {
     );
 
     if (confirm == true) {
+      await GoogleAuthService.signOut();
       final client = _supabase;
       if (client != null) {
         await client.auth.signOut();
@@ -616,10 +682,13 @@ class _BerandaScreenState extends State<BerandaScreen> {
             label: l10n.navProfile,
           ),
         ],
-        onTap: (i) => setState(() {
-          _currentTabIndex = i;
-          if (i == 1) _pesananRefreshVersion++;
-        }),
+        onTap: (i) {
+          setState(() {
+            _currentTabIndex = i;
+            if (i == 1) _pesananRefreshVersion++;
+          });
+          _loadHomeData();
+        },
       ),
     );
   }
@@ -631,22 +700,26 @@ class _BerandaScreenState extends State<BerandaScreen> {
       children: [
         _buildMitraHeader(),
         Expanded(
-          child: SingleChildScrollView(
-            physics: const BouncingScrollPhysics(),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _buildMitraGreeting(),
-                if (!_profileDataComplete) _buildProfileCompletionBanner(),
-                if (_profileDataComplete && !_profileComplete)
-                  _buildApprovalBanner(),
-                _buildPerformanceCard(),
-                _buildQuickMenu(),
-                _buildAvailableOrders(),
-                _buildTipsArtikelSection(),
-                _buildTestimoniSection(),
-                const SizedBox(height: 32),
-              ],
+          child: RefreshIndicator(
+            onRefresh: _initUserData,
+            color: KetokColors.darkPrimary,
+            child: SingleChildScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _buildMitraGreeting(),
+                  if (!_profileDataComplete) _buildProfileCompletionBanner(),
+                  if (_profileDataComplete && !_profileComplete)
+                    _buildApprovalBanner(),
+                  _buildPerformanceCard(),
+                  _buildQuickMenu(),
+                  _buildAvailableOrders(),
+                  _buildTipsArtikelSection(),
+                  _buildTestimoniSection(),
+                  const SizedBox(height: 32),
+                ],
+              ),
             ),
           ),
         ),
@@ -1235,7 +1308,7 @@ class _BerandaScreenState extends State<BerandaScreen> {
 
   Widget _orderCardFromData(Map<String, dynamic> order) {
     final l10n = context.l10n;
-    final schedule = DateTime.tryParse(order['jadwal']?.toString() ?? '');
+    final schedule = DateTime.tryParse(order['jadwal']?.toString() ?? '')?.toLocal();
     final scheduleText = schedule == null
         ? (l10n.isIndonesian ? 'Jadwal belum ditentukan' : 'Schedule not set')
         : '${schedule.day}/${schedule.month}/${schedule.year}, ${schedule.hour.toString().padLeft(2, '0')}:${schedule.minute.toString().padLeft(2, '0')} WIB';
@@ -1265,161 +1338,211 @@ class _BerandaScreenState extends State<BerandaScreen> {
     required bool urgent,
   }) {
     final l10n = context.l10n;
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: Colors.white,
+    final orderId = order['id_pesanan'] as int?;
+    final customer = order['customer_name'] as String? ?? 'Pelanggan';
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        onTap: () => _openOrderDetail(order),
         borderRadius: BorderRadius.circular(16),
-        boxShadow: const [BoxShadow(color: Color(0x10000000), blurRadius: 6)],
-      ),
-      child: Column(
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+        child: Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: const Color(0xFFE5E7EB)),
+            boxShadow: const [BoxShadow(color: Color(0x10000000), blurRadius: 6)],
+          ),
+          child: Column(
             children: [
-              OrderCustomerAvatar(
-                customerName: order['customer_name'] as String? ?? 'Pelanggan',
-                photoUrl: order['customer_photo'] as String?,
-                size: 64,
-                borderRadius: 10,
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  OrderCustomerAvatar(
+                    customerName: customer,
+                    photoUrl: order['customer_photo'] as String?,
+                    size: 64,
+                    borderRadius: 10,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7,
-                            vertical: 4,
-                          ),
-                          color: _surfaceLow,
-                          child: Text(
-                            (order['raw_category'] as String? ?? title).toUpperCase(),
-                            style: const TextStyle(
-                              fontSize: 9,
-                              fontWeight: FontWeight.w700,
+                        Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 4,
+                              ),
+                              color: _surfaceLow,
+                              child: Text(
+                                (order['raw_category'] as String? ?? title)
+                                    .toUpperCase(),
+                                style: const TextStyle(
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
                             ),
-                          ),
+                            const Spacer(),
+                            Text(
+                              status,
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: urgent
+                                    ? const Color(0xFFD32F2F)
+                                    : _onSurfaceVariant,
+                              ),
+                            ),
+                          ],
                         ),
-                        const Spacer(),
+                        const SizedBox(height: 6),
                         Text(
-                          status,
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: urgent
-                                ? const Color(0xFFD32F2F)
-                                : _onSurfaceVariant,
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
                           ),
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    const SizedBox(height: 5),
-                    Row(
-                      children: [
-                        const Icon(
-                          Icons.schedule,
-                          size: 13,
-                          color: _onSurfaceVariant,
-                        ),
-                        const SizedBox(width: 4),
-                        Expanded(
-                          child: Text(
-                            schedule,
-                            style: const TextStyle(
-                              fontSize: 11,
+                        const SizedBox(height: 5),
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.schedule,
+                              size: 13,
                               color: _onSurfaceVariant,
                             ),
-                          ),
+                            const SizedBox(width: 4),
+                            Expanded(
+                              child: Text(
+                                schedule,
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: _onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                decoration: BoxDecoration(
+                  color: _surfaceLow,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.location_on_outlined,
+                      size: 16,
+                      color: _onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        address,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: _onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      price,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
                   ],
                 ),
               ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-            decoration: BoxDecoration(
-              color: _surfaceLow,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Row(
-              children: [
-                const Icon(
-                  Icons.location_on_outlined,
-                  size: 16,
-                  color: _onSurfaceVariant,
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    address,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 11,
-                      color: _onSurfaceVariant,
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    flex: 1,
+                    child: OutlinedButton.icon(
+                      onPressed: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => ChatScreen(
+                              initialOrderId: orderId,
+                              initialCustomerId: order['pengguna_id'] as int?,
+                              initialCustomerName: customer,
+                              initialCustomerPhotoUrl:
+                                  order['customer_photo'] as String?,
+                              initialServiceName: title,
+                            ),
+                          ),
+                        );
+                      },
+                      icon: const Icon(
+                        Icons.chat_bubble_outline_rounded,
+                        size: 16,
+                      ),
+                      label: Text(
+                        l10n.navChat,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFF171717),
+                        side: const BorderSide(color: Color(0xFF171717)),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
                     ),
                   ),
-                ),
-                Text(
-                  price,
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w800,
+                  const SizedBox(width: 8),
+                  Expanded(
+                    flex: 3,
+                    child: FilledButton.icon(
+                      onPressed: () => _openOrderDetail(order),
+                      icon: const Icon(
+                        Icons.receipt_long_rounded,
+                        size: 18,
+                        color: Colors.white,
+                      ),
+                      label: Text(
+                        l10n.isIndonesian ? 'Detail Pesanan' : 'Order Details',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13,
+                        ),
+                      ),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFF171717),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                    ),
                   ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton(
-                  onPressed: () => _declineOrder(order),
-                  style: OutlinedButton.styleFrom(
-                    backgroundColor: _surfaceLow,
-                    foregroundColor: _onSurface,
-                    side: BorderSide.none,
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                  ),
-                  child: Text(l10n.isIndonesian ? 'Tolak' : 'Decline'),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: ElevatedButton(
-                  onPressed: () => _openOrderDetail(order, openEstimasi: true),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: _darkPrimary,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                  ),
-                  child: Text(
-                    l10n.isIndonesian ? 'Detail & Estimasi' : 'Details & Estimate',
-                    style: const TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                ),
+                ],
               ),
             ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -1432,19 +1555,47 @@ class _BerandaScreenState extends State<BerandaScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            l10n.isIndonesian ? 'Artikel & Tips' : 'Articles & Tips',
-            style: const TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w700,
-              color: _onSurface,
-            ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                l10n.isIndonesian ? 'Artikel' : 'Articles',
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  color: _onSurface,
+                ),
+              ),
+              TextButton(
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const ArtikelMitraScreen(),
+                    ),
+                  );
+                },
+                style: TextButton.styleFrom(
+                  padding: EdgeInsets.zero,
+                  minimumSize: const Size(50, 30),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: Text(
+                  l10n.viewAll,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: _darkPrimary,
+                  ),
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 12),
           if (_loadingHomeData)
             const CircularProgressIndicator()
           else if (_tips.isEmpty)
-            Text(l10n.isIndonesian ? 'Belum ada tips untuk ditampilkan.' : 'No tips to display yet.')
+            Text(l10n.isIndonesian ? 'Belum ada artikel untuk ditampilkan.' : 'No articles to display yet.')
           else
             ListView.separated(
               shrinkWrap: true,
@@ -1499,7 +1650,11 @@ class _BerandaScreenState extends State<BerandaScreen> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                tip['judul'] as String,
+                                (tip['judul'] as String? ?? '')
+                                    .replaceAll(r'\r\n', ' ')
+                                    .replaceAll(r'\n', ' ')
+                                    .replaceAll('\n', ' ')
+                                    .trim(),
                                 style: const TextStyle(
                                   fontSize: 15,
                                   fontWeight: FontWeight.w700,
@@ -1508,7 +1663,11 @@ class _BerandaScreenState extends State<BerandaScreen> {
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                tip['ringkasan'] as String,
+                                (tip['ringkasan'] as String? ?? '')
+                                    .replaceAll(r'\r\n', ' ')
+                                    .replaceAll(r'\n', ' ')
+                                    .replaceAll('\n', ' ')
+                                    .trim(),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
@@ -1695,6 +1854,7 @@ class _BerandaScreenState extends State<BerandaScreen> {
     return PesananScreen(
       key: ValueKey(_pesananRefreshVersion),
       onNotificationTap: _openNotificationScreen,
+      onOrdersUpdated: _loadHomeData,
     );
   }
 
@@ -1702,23 +1862,30 @@ class _BerandaScreenState extends State<BerandaScreen> {
   Widget _buildChatContent() {
     return ChatScreen(
       onNotificationTap: _openNotificationScreen,
+      onChatUpdated: _loadHomeData,
     );
   }
 
   // ==================== PROFIL TAB CONTENT ====================
   Widget _buildProfileContent() {
     return ProfileScreen(
+      key: ValueKey('profile_${_userName}_${_completedOrderCount}_$_averageRating'),
       userName: _userName,
       photoUrl: _photoUrl,
       userEmail: _userEmail,
       phoneNumber: _phoneNumber,
       approvalStatus: _approvalStatus,
       isOnline: _isOnline,
+      completedOrdersCount: _completedOrderCount,
+      rating: _averageRating,
       onOnlineChanged: (value) {
         _toggleOnlineStatus();
       },
       onLogout: _handleLogout,
-      onProfileUpdated: _initUserData,
+      onProfileUpdated: () async {
+        await _initUserData();
+        await _loadHomeData();
+      },
       onNotificationTap: _openNotificationScreen,
     );
   }

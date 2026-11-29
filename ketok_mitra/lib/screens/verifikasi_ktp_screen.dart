@@ -535,8 +535,12 @@ class _VerifikasiKtpScreenState extends State<VerifikasiKtpScreen> {
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator(color: KetokColors.darkPrimary))
-          : SingleChildScrollView(
-              padding: const EdgeInsets.all(16),
+          : RefreshIndicator(
+              onRefresh: _loadKtpData,
+              color: KetokColors.darkPrimary,
+              child: SingleChildScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.all(16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -864,6 +868,7 @@ class _VerifikasiKtpScreenState extends State<VerifikasiKtpScreen> {
                 ],
               ),
             ),
+          ),
     );
   }
 

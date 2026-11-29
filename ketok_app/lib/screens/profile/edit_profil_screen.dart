@@ -46,6 +46,27 @@ class _EditProfilScreenState extends State<EditProfilScreen> {
     _currentPhotoUrl = widget.initialPhotoUrl;
   }
 
+  Future<void> _reloadProfile() async {
+    final client = Supabase.instance.client;
+    final authUser = client.auth.currentUser;
+    if (authUser == null) return;
+    try {
+      final userRow = await client
+          .from('users')
+          .select('nama, email, no_hp, foto_profil')
+          .or('auth_uid.eq.${authUser.id}${authUser.email != null ? ',email.eq.${authUser.email}' : ''}')
+          .maybeSingle();
+      if (userRow != null && mounted) {
+        setState(() {
+          _nameController.text = userRow['nama'] as String? ?? '';
+          _emailController.text = userRow['email'] as String? ?? '';
+          _phoneController.text = userRow['no_hp'] as String? ?? '';
+          _currentPhotoUrl = userRow['foto_profil'] as String?;
+        });
+      }
+    } catch (_) {}
+  }
+
   @override
   void dispose() {
     _nameController.dispose();
@@ -321,8 +342,12 @@ class _EditProfilScreenState extends State<EditProfilScreen> {
           const SizedBox(width: 8),
         ],
       ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
+      body: RefreshIndicator(
+        onRefresh: _reloadProfile,
+        color: KetokColors.primary,
+        child: SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
@@ -538,6 +563,7 @@ class _EditProfilScreenState extends State<EditProfilScreen> {
           ],
         ),
       ),
-    );
-  }
+    ),
+  );
+}
 }

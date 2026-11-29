@@ -88,16 +88,24 @@ class _TipsMitraScreenState extends State<TipsMitraScreen> {
           color: KetokColors.darkPrimary,
         ),
         title: Text(
-          tip['judul'] as String,
+          (tip['judul'] as String? ?? '')
+              .replaceAll(r'\r\n', '\n')
+              .replaceAll(r'\n', '\n'),
           style: const TextStyle(fontWeight: FontWeight.w700),
         ),
         subtitle: Text(
-          tip['dibuat_pada'] != null ? formatQuickMenuDate(tip['dibuat_pada'], isIndo) : tip['ringkasan'] as String,
+          tip['dibuat_pada'] != null
+              ? formatQuickMenuDate(tip['dibuat_pada'], isIndo)
+              : (tip['ringkasan'] as String? ?? '')
+                  .replaceAll(r'\r\n', '\n')
+                  .replaceAll(r'\n', '\n'),
           style: const TextStyle(fontSize: 12),
         ),
         children: [
           Text(
-            (tip['isi'] as String?) ?? tip['ringkasan'] as String,
+            ((tip['isi'] as String?) ?? tip['ringkasan'] as String? ?? '')
+                .replaceAll(r'\r\n', '\n')
+                .replaceAll(r'\n', '\n'),
             style: const TextStyle(
               color: KetokColors.onSurfaceVariant,
               height: 1.4,

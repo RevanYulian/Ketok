@@ -23,8 +23,12 @@ class SyaratKetentuanScreen extends StatelessWidget {
         surfaceTintColor: Colors.transparent,
         elevation: 0.5,
       ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
+      body: RefreshIndicator(
+        onRefresh: () async => Future.delayed(const Duration(milliseconds: 300)),
+        color: const Color(0xFF0F172A),
+        child: SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -85,8 +89,9 @@ class SyaratKetentuanScreen extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
+    ),
+  );
+}
 
   Widget _buildSection(String title, String content) {
     return Padding(

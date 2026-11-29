@@ -109,15 +109,14 @@ class QuickMenuScaffold extends StatelessWidget {
             ),
           ],
         ),
-        actions: [
-          IconButton(
-            onPressed: onRefresh,
-            icon: const Icon(Icons.refresh_rounded),
-            tooltip: isIndo ? 'Muat ulang' : 'Refresh',
-          ),
-        ],
       ),
-      body: SafeArea(child: child),
+      body: SafeArea(
+        child: RefreshIndicator(
+          onRefresh: onRefresh,
+          color: KetokColors.darkPrimary,
+          child: child,
+        ),
+      ),
     );
   }
 }
@@ -159,31 +158,36 @@ class QuickMenuErrorState extends StatelessWidget {
   });
 
   @override
-  @override
   Widget build(BuildContext context) {
     final isIndo = context.l10n.isIndonesian;
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(
-              Icons.cloud_off_outlined,
-              size: 46,
-              color: KetokColors.onSurfaceVariant,
+    return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      children: [
+        const SizedBox(height: 80),
+        Center(
+          child: Padding(
+            padding: const EdgeInsets.all(28),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.cloud_off_outlined,
+                  size: 46,
+                  color: KetokColors.onSurfaceVariant,
+                ),
+                const SizedBox(height: 12),
+                Text(message, textAlign: TextAlign.center),
+                const SizedBox(height: 16),
+                OutlinedButton.icon(
+                  onPressed: onRetry,
+                  icon: const Icon(Icons.refresh_rounded),
+                  label: Text(isIndo ? 'Coba Lagi' : 'Retry'),
+                ),
+              ],
             ),
-            const SizedBox(height: 12),
-            Text(message, textAlign: TextAlign.center),
-            const SizedBox(height: 16),
-            OutlinedButton.icon(
-              onPressed: onRetry,
-              icon: const Icon(Icons.refresh_rounded),
-              label: Text(isIndo ? 'Coba Lagi' : 'Retry'),
-            ),
-          ],
+          ),
         ),
-      ),
+      ],
     );
   }
 }
@@ -202,24 +206,30 @@ class QuickMenuEmptyState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 52, color: const Color(0xFFD1D5DB)),
-            const SizedBox(height: 14),
-            Text(title, style: const TextStyle(fontWeight: FontWeight.w800)),
-            const SizedBox(height: 6),
-            Text(
-              subtitle,
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: KetokColors.onSurfaceVariant),
+    return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      children: [
+        const SizedBox(height: 80),
+        Center(
+          child: Padding(
+            padding: const EdgeInsets.all(28),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 52, color: const Color(0xFFD1D5DB)),
+                const SizedBox(height: 14),
+                Text(title, style: const TextStyle(fontWeight: FontWeight.w800)),
+                const SizedBox(height: 6),
+                Text(
+                  subtitle,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: KetokColors.onSurfaceVariant),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
-      ),
+      ],
     );
   }
 }
@@ -281,12 +291,14 @@ String quickMenuError(Object error) =>
     error.toString().replaceFirst('Exception: ', '');
 
 String formatQuickMenuDate(dynamic value, [bool isIndo = true]) {
-  final date = DateTime.tryParse(value?.toString() ?? '');
+  final date = DateTime.tryParse(value?.toString() ?? '')?.toLocal();
   if (date == null) return '-';
   final months = isIndo
       ? ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des']
       : ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  return '${date.day} ${months[date.month - 1]} ${date.year}';
+  final hour = date.hour.toString().padLeft(2, '0');
+  final minute = date.minute.toString().padLeft(2, '0');
+  return '${date.day} ${months[date.month - 1]} ${date.year} â€¢ $hour:$minute WIB';
 }
 
 String formatQuickMenuCurrency(dynamic value, [bool isIndo = true]) {

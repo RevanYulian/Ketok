@@ -3,10 +3,11 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../l10n/app_localizations.dart';
 import '../services/ketok_order_repository.dart';
+import '../utils/order_reorder_helper.dart';
 import '../widgets/ketok_colors.dart';
+import '../widgets/midtrans_payment_sheet.dart';
 import 'chat_screen.dart';
 import 'estimasi_detail_screen.dart';
-import 'quick_menu/cari_jasa_screen.dart';
 
 class PesananDetailScreen extends StatefulWidget {
   final KetokOrder order;
@@ -24,13 +25,41 @@ class PesananDetailScreen extends StatefulWidget {
 
 class _PesananDetailScreenState extends State<PesananDetailScreen> {
   late KetokOrder _order;
-  bool _loading = false;
+  RealtimeChannel? _detailRealtimeChannel;
+  bool _cancelling = false;
+
+  bool get _canCancel =>
+      ['mencari_mitra', 'diproses', 'menuju_lokasi'].contains(_order.status);
 
   @override
   void initState() {
     super.initState();
     _order = widget.order;
     _refreshOrder();
+    _subscribeRealtime();
+  }
+
+  void _subscribeRealtime() {
+    final orderId = _order.id;
+    if (orderId == null) return;
+    _detailRealtimeChannel = Supabase.instance.client
+        .channel('pelanggan_order_detail_$orderId')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'pesanan',
+          callback: (payload) {
+            debugPrint('Realtime order detail changed: ${payload.eventType}');
+            if (mounted) _refreshOrder();
+          },
+        )
+        .subscribe();
+  }
+
+  @override
+  void dispose() {
+    _detailRealtimeChannel?.unsubscribe();
+    super.dispose();
   }
 
   Future<void> _refreshOrder() async {
@@ -61,6 +90,7 @@ class _PesananDetailScreenState extends State<PesananDetailScreen> {
 
       Map<int, String> mitraNames = {};
       Map<int, String?> mitraPhotos = {};
+      String? servicePhotoUrl = _order.servicePhotoUrl;
       final mId = orderRow['mitra_id'];
       if (mId is int) {
         final mRow = await client
@@ -72,12 +102,31 @@ class _PesananDetailScreenState extends State<PesananDetailScreen> {
           mitraNames[mId] = mRow['nama'] as String? ?? 'Mitra Ketok';
           mitraPhotos[mId] = mRow['foto_profil'] as String?;
         }
+        try {
+          final lRows = await client
+              .from('mitra_layanan')
+              .select('mitra_id, katagori_id, nama_jasa, foto_url')
+              .eq('mitra_id', mId);
+          final note = orderRow['catatan'] as String?;
+          final orderTitle = note?.isNotEmpty == true
+              ? note!.split('\n').first.replaceFirst('Jasa: ', '').trim()
+              : '';
+          servicePhotoUrl = KetokOrderRepository.resolveServicePhotoUrl(
+            lRows.map((e) => Map<String, dynamic>.from(e)).toList(),
+            mitraId: mId,
+            categoryId: orderRow['katagori_id'] is int
+                ? orderRow['katagori_id'] as int
+                : null,
+            orderTitle: orderTitle,
+          );
+        } catch (_) {}
       }
 
       final updated = KetokOrder.fromMap(
         orderRow,
         mitraNames,
         mitraPhotos: mitraPhotos,
+        servicePhotoUrl: servicePhotoUrl,
         invoice: invRow,
         ulasan: ulasRow,
       );
@@ -101,7 +150,7 @@ class _PesananDetailScreenState extends State<PesananDetailScreen> {
 
   String _formatDate(String? raw, {bool isIndo = true}) {
     if (raw == null || raw.isEmpty) return '-';
-    final date = DateTime.tryParse(raw);
+    final date = DateTime.tryParse(raw)?.toLocal();
     if (date == null) return raw;
     final months = isIndo
         ? [
@@ -137,10 +186,11 @@ class _PesananDetailScreenState extends State<PesananDetailScreen> {
     final year = date.year;
     final hour = date.hour.toString().padLeft(2, '0');
     final minute = date.minute.toString().padLeft(2, '0');
-    return '$day $month $year, $hour:$minute ${isIndo ? 'WIB' : 'UTC+7'}';
+    return '$day $month $year, $hour:$minute ${isIndo ? 'WIB' : 'UTC+7'} (${isIndo ? 'Layanan Harian Penuh' : 'Full-Day Service'})';
   }
 
   Color get _statusColor {
+    if (_order.isUnpaid) return const Color(0xFFD97706);
     switch (_order.status) {
       case 'selesai':
         return KetokColors.success;
@@ -157,6 +207,7 @@ class _PesananDetailScreenState extends State<PesananDetailScreen> {
   }
 
   IconData get _statusIcon {
+    if (_order.isUnpaid) return Icons.payments_outlined;
     switch (_order.status) {
       case 'selesai':
         return Icons.check_circle_rounded;
@@ -173,6 +224,15 @@ class _PesananDetailScreenState extends State<PesananDetailScreen> {
   }
 
   void _openChat() {
+    if (_order.mitraId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Mitra belum ditentukan. Anda dapat melakukan chat setelah mitra menerima pesanan.'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -180,6 +240,8 @@ class _PesananDetailScreenState extends State<PesananDetailScreen> {
           initialMitraName: _order.mitraName,
           initialMitraPhotoUrl: _order.mitraPhotoUrl,
           initialServiceName: _order.title,
+          initialOrderId: _order.id,
+          initialMitraId: _order.mitraId,
         ),
       ),
     );
@@ -722,24 +784,354 @@ class _PesananDetailScreenState extends State<PesananDetailScreen> {
     );
   }
 
+  Future<void> _confirmCompleteOrder() async {
+    final orderId = _order.id;
+    if (orderId == null) return;
+
+    final l10n = context.l10n;
+    final isIndo = l10n.isIndonesian;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text(
+          isIndo ? 'Konfirmasi Pekerjaan Selesai' : 'Confirm Work Completed',
+          style: const TextStyle(fontWeight: FontWeight.w700),
+        ),
+        content: Text(
+          isIndo
+              ? 'Pastikan teknisi telah menyelesaikan perbaikan bodi mobil dengan baik sesuai pesanan. Setelah Anda mengonfirmasi selesai, pesanan ini akan ditutup dan mitra akan kembali tersedia untuk menerima pesanan hari berikutnya.'
+              : 'Please ensure the technician has finished the work satisfactorily. Once confirmed, this order will be closed and the partner becomes available for future bookings.',
+          style: const TextStyle(fontSize: 13, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(isIndo ? 'Batal' : 'Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFF10B981),
+            ),
+            child: Text(isIndo ? 'Ya, Selesai' : 'Yes, Completed'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    try {
+      final client = Supabase.instance.client;
+      await client
+          .from('pesanan')
+          .update({'status': 'selesai'})
+          .eq('id_pesanan', orderId);
+
+      await client
+          .from('invoice')
+          .update({'status_bayar': 'lunas'})
+          .eq('pesanan_id', orderId);
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            isIndo
+                ? 'Pekerjaan berhasil dikonfirmasi selesai! Mitra kini kembali berstatus tersedia.'
+                : 'Service successfully confirmed as completed! Partner is now available again.',
+          ),
+          backgroundColor: const Color(0xFF10B981),
+        ),
+      );
+      _refreshOrder();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Gagal konfirmasi selesai: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  Future<void> _cancelOrder() async {
+    final orderId = _order.id;
+    if (orderId == null || _cancelling) return;
+
+    final isIndo = context.l10n.isIndonesian;
+    final reasons = isIndo
+        ? [
+            'Ubah jadwal / salah pesan',
+            'Sudah mendapatkan teknisi lain',
+            'Ingin mengganti layanan',
+            'Lainnya',
+          ]
+        : [
+            'Reschedule / booked by mistake',
+            'Found another technician',
+            'Want to change service',
+            'Other',
+          ];
+
+    String selectedReason = reasons.first;
+    final customController = TextEditingController();
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return AlertDialog(
+              backgroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+              ),
+              title: Text(
+                isIndo ? 'Batalkan Pesanan?' : 'Cancel Order?',
+                style: const TextStyle(fontWeight: FontWeight.w800),
+              ),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      isIndo
+                          ? 'Pesanan #KTK-$orderId akan dibatalkan dan tidak dapat dikembalikan.'
+                          : 'Order #KTK-$orderId will be cancelled and cannot be undone.',
+                      style: const TextStyle(
+                        fontSize: 13,
+                        color: Color(0xFF475569),
+                        height: 1.4,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      isIndo ? 'Alasan pembatalan:' : 'Cancellation reason:',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF0F172A),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: reasons.map((r) {
+                        final isSelected = selectedReason == r;
+                        return ChoiceChip(
+                          label: Text(
+                            r,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: isSelected
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              color: isSelected
+                                  ? Colors.white
+                                  : const Color(0xFF334155),
+                            ),
+                          ),
+                          selected: isSelected,
+                          selectedColor: const Color(0xFFDC2626),
+                          backgroundColor: const Color(0xFFF1F5F9),
+                          showCheckmark: false,
+                          side: BorderSide.none,
+                          onSelected: (_) =>
+                              setDialogState(() => selectedReason = r),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: customController,
+                      maxLines: 2,
+                      decoration: InputDecoration(
+                        hintText: isIndo
+                            ? 'Catatan tambahan (opsional)...'
+                            : 'Additional notes (optional)...',
+                        hintStyle: const TextStyle(fontSize: 12),
+                        filled: true,
+                        fillColor: const Color(0xFFF8FAFC),
+                        contentPadding: const EdgeInsets.all(10),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide:
+                              const BorderSide(color: Color(0xFFE2E8F0)),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide:
+                              const BorderSide(color: Color(0xFFE2E8F0)),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: Text(isIndo ? 'Kembali' : 'Keep Order'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFFDC2626),
+                  ),
+                  child: Text(
+                    isIndo ? 'Ya, Batalkan' : 'Yes, Cancel',
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    final customNote = customController.text.trim();
+    customController.dispose();
+
+    if (confirmed != true) return;
+
+    setState(() => _cancelling = true);
+    try {
+      final client = Supabase.instance.client;
+      final fullReason =
+          customNote.isNotEmpty ? '$selectedReason ($customNote)' : selectedReason;
+      final existingNote = _order.catatan ?? '';
+      final updatedNote = existingNote.isNotEmpty
+          ? '$existingNote\n[Dibatalkan Pelanggan: $fullReason]'
+          : '[Dibatalkan Pelanggan: $fullReason]';
+
+      await client
+          .from('pesanan')
+          .update({
+            'status': 'dibatalkan',
+            'catatan': updatedNote,
+          })
+          .eq('id_pesanan', orderId);
+
+      // Kembalikan voucher promo jika ada yang terpakai pada pesanan ini
+      try {
+        await client
+            .from('pengguna_voucher')
+            .update({
+              'status': 'aktif',
+              'digunakan_pada': null,
+              'pesanan_id': null,
+            })
+            .eq('pesanan_id', orderId)
+            .eq('status', 'terpakai');
+      } catch (_) {}
+
+      // Kirim notifikasi ke mitra & pelanggan
+      try {
+        if (_order.mitraId != null) {
+          await client.from('notifikasi').insert({
+            'user_id': _order.mitraId,
+            'judul':
+                'Pesanan #KTK-$orderId dibatalkan pelanggan: $fullReason',
+            'status_baca': 'belum',
+          });
+        }
+        final authUser = client.auth.currentUser;
+        if (authUser != null) {
+          final userRow = await client
+              .from('users')
+              .select('id_user')
+              .eq('auth_uid', authUser.id)
+              .maybeSingle();
+          if (userRow != null && userRow['id_user'] != null) {
+            await client.from('notifikasi').insert({
+              'user_id': userRow['id_user'],
+              'judul': 'Pesanan #KTK-$orderId berhasil dibatalkan.',
+              'status_baca': 'belum',
+            });
+          }
+        }
+      } catch (_) {}
+
+      await _refreshOrder();
+      widget.onRefresh?.call();
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            isIndo
+                ? 'Pesanan #KTK-$orderId berhasil dibatalkan.'
+                : 'Order #KTK-$orderId cancelled successfully.',
+          ),
+          backgroundColor: const Color(0xFF0F172A),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            isIndo
+                ? 'Gagal membatalkan pesanan: $e'
+                : 'Failed to cancel order: $e',
+          ),
+          backgroundColor: Colors.red,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _cancelling = false);
+    }
+  }
+
+  Future<void> _reorderService() => reorderServiceFromOrder(context, _order);
+
   Widget _buildMainActionButton() {
     final l10n = context.l10n;
     final isIndo = l10n.isIndonesian;
 
+    if (_order.isUnpaid) {
+      return FilledButton.icon(
+        onPressed: () => resumeOrderPayment(
+          context: context,
+          order: _order,
+          onUpdated: () {
+            _refreshOrder();
+            widget.onRefresh?.call();
+          },
+        ),
+        icon: const Icon(Icons.payment_rounded, size: 20),
+        label: Text(
+          isIndo ? 'Bayar Sekarang' : 'Pay Now',
+          style: const TextStyle(
+            fontWeight: FontWeight.w800,
+            fontSize: 14,
+          ),
+        ),
+        style: FilledButton.styleFrom(
+          backgroundColor: const Color(0xFFD97706),
+          foregroundColor: Colors.white,
+          minimumSize: const Size.fromHeight(48),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+          ),
+        ),
+      );
+    }
+
     if (_order.status == 'selesai') {
       return FilledButton.icon(
-        onPressed: () => _showReviewModal(
-          isEditing: _order.hasReviewed,
-        ),
-        icon: Icon(
-          _order.hasReviewed ? Icons.star_rounded : Icons.star_outline_rounded,
-          color: Colors.amber,
-          size: 20,
-        ),
+        onPressed: _reorderService,
+        icon: const Icon(Icons.replay_rounded, size: 20),
         label: Text(
-          _order.hasReviewed
-              ? '${isIndo ? "Ulasan" : "Review"} (★ ${_order.rating})'
-              : (isIndo ? 'Beri Rating & Ulasan' : 'Leave Rating & Review'),
+          isIndo ? 'Pesan Lagi' : 'Book Again',
           style: const TextStyle(
             fontWeight: FontWeight.w800,
             fontSize: 14,
@@ -758,15 +1150,10 @@ class _PesananDetailScreenState extends State<PesananDetailScreen> {
 
     if (_order.status == 'dibatalkan') {
       return FilledButton.icon(
-        onPressed: () {
-          Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => const CariJasaScreen()),
-          );
-        },
-        icon: const Icon(Icons.search_rounded, size: 20),
+        onPressed: _reorderService,
+        icon: const Icon(Icons.replay_rounded, size: 20),
         label: Text(
-          isIndo ? 'Pesan Jasa Baru' : 'Book New Service',
+          isIndo ? 'Pesan Lagi' : 'Book Again',
           style: const TextStyle(
             fontWeight: FontWeight.w800,
             fontSize: 14,
@@ -788,7 +1175,11 @@ class _PesananDetailScreenState extends State<PesananDetailScreen> {
         onPressed: _openEstimasiDetail,
         icon: const Icon(Icons.request_quote_rounded, size: 20),
         label: Text(
-          isIndo ? 'Tinjau Estimasi Biaya' : 'Review Cost Estimate',
+          _order.isEstimationPendingPayment
+              ? (isIndo
+                  ? 'Lanjutkan Bayar Estimasi'
+                  : 'Continue Estimate Payment')
+              : (isIndo ? 'Tinjau & Bayar Estimasi' : 'Review & Pay Estimate'),
           style: const TextStyle(
             fontWeight: FontWeight.w800,
             fontSize: 14,
@@ -827,7 +1218,49 @@ class _PesananDetailScreenState extends State<PesananDetailScreen> {
       );
     }
 
-    // Default untuk status aktif (diproses, menuju_lokasi, dikerjakan, dll)
+    if (_order.status == 'dikerjakan') {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          FilledButton.icon(
+            onPressed: _confirmCompleteOrder,
+            icon: const Icon(Icons.check_circle_outline_rounded, size: 20),
+            label: Text(
+              isIndo ? 'Konfirmasi Pekerjaan Selesai' : 'Confirm Work Completed',
+              style: const TextStyle(
+                fontWeight: FontWeight.w800,
+                fontSize: 14,
+              ),
+            ),
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFF10B981),
+              foregroundColor: Colors.white,
+              minimumSize: const Size.fromHeight(48),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: _showTrackingTimelineModal,
+            icon: const Icon(Icons.timeline_rounded, size: 18),
+            label: Text(
+              isIndo ? 'Lihat Progress Pengerjaan' : 'View Work Progress',
+              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+            ),
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size.fromHeight(44),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    // Default untuk status aktif (diproses, menuju_lokasi, dll)
     return FilledButton.icon(
       onPressed: _showTrackingTimelineModal,
       icon: const Icon(Icons.timeline_rounded, size: 20),
@@ -866,26 +1299,17 @@ class _PesananDetailScreenState extends State<PesananDetailScreen> {
           icon: const Icon(Icons.arrow_back_rounded),
           tooltip: isIndo ? 'Kembali' : 'Back',
         ),
-        actions: [
-          IconButton(
-            onPressed: () async {
-              setState(() => _loading = true);
-              await _refreshOrder();
-              setState(() => _loading = false);
-            },
-            icon: const Icon(Icons.refresh_rounded),
-            tooltip: isIndo ? 'Segarkan' : 'Refresh',
-          ),
-        ],
       ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : Column(
-              children: [
-                Expanded(
-                  child: ListView(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-                    children: [
+      body: Column(
+        children: [
+          Expanded(
+            child: RefreshIndicator(
+              onRefresh: _refreshOrder,
+              color: const Color(0xFF171717),
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                children: [
                       // 1. Status Banner
                       Container(
                         padding: const EdgeInsets.all(16),
@@ -934,6 +1358,39 @@ class _PesananDetailScreenState extends State<PesananDetailScreen> {
                         ),
                       ),
                       const SizedBox(height: 14),
+                      if (_order.isUnpaid) ...[
+                        Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFFFBEB),
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: const Color(0xFFFDE68A)),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(
+                                Icons.payments_outlined,
+                                color: Color(0xFFD97706),
+                                size: 22,
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Text(
+                                  isIndo
+                                      ? 'Tagihan kunjungan belum dibayar. Selesaikan pembayaran agar pesanan dapat langsung diproses oleh mitra.'
+                                      : 'Call-out invoice is unpaid. Complete payment so the partner can process your order.',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: Color(0xFF92400E),
+                                    height: 1.35,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                      ],
 
                       // 2. Info Mitra Card
                       Container(
@@ -1057,11 +1514,60 @@ class _PesananDetailScreenState extends State<PesananDetailScreen> {
                               ),
                             ),
                             const Divider(height: 18),
-                            _buildInfoRow(
-                              Icons.handyman_outlined,
-                              isIndo ? 'Jenis Layanan' : 'Service Type',
-                              _order.title,
-                            ),
+                            if (_order.servicePhotoUrl != null &&
+                                _order.servicePhotoUrl!.isNotEmpty) ...[
+                              Row(
+                                children: [
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(10),
+                                    child: Image.network(
+                                      _order.servicePhotoUrl!,
+                                      width: 56,
+                                      height: 56,
+                                      fit: BoxFit.cover,
+                                      errorBuilder: (_, _, _) => Container(
+                                        width: 56,
+                                        height: 56,
+                                        color: KetokColors.surfaceLow,
+                                        child: Icon(_order.icon, size: 26),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          isIndo
+                                              ? 'Jenis Layanan'
+                                              : 'Service Type',
+                                          style: const TextStyle(
+                                            fontSize: 11,
+                                            color: KetokColors.textMuted,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          _order.title,
+                                          style: const TextStyle(
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w700,
+                                            color: Color(0xFF1E293B),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ] else
+                              _buildInfoRow(
+                                Icons.handyman_outlined,
+                                isIndo ? 'Jenis Layanan' : 'Service Type',
+                                _order.title,
+                              ),
                             const SizedBox(height: 12),
                             _buildInfoRow(
                               Icons.calendar_today_outlined,
@@ -1187,7 +1693,13 @@ class _PesananDetailScreenState extends State<PesananDetailScreen> {
                                   ),
                                   icon: const Icon(Icons.request_quote_rounded, size: 18),
                                   label: Text(
-                                    isIndo ? 'Tinjau Rincian Estimasi Biaya' : 'Review Cost Estimate Details',
+                                    _order.isEstimationPendingPayment
+                                        ? (isIndo
+                                            ? 'Lanjutkan Bayar Estimasi (Midtrans)'
+                                            : 'Continue Estimation Payment')
+                                        : (isIndo
+                                            ? 'Tinjau & Bayar Estimasi Biaya'
+                                            : 'Review & Pay Cost Estimate'),
                                     style: const TextStyle(fontWeight: FontWeight.w700),
                                   ),
                                 ),
@@ -1197,6 +1709,89 @@ class _PesananDetailScreenState extends State<PesananDetailScreen> {
                         ),
                       ),
                       const SizedBox(height: 14),
+
+                      // Tombol Batalkan Pesanan (sebelum dikerjakan/selesai/dibatalkan)
+                      if (_canCancel) ...[
+                        Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: const Color(0xFFFECACA)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                isIndo
+                                    ? 'Pembatalan Pesanan'
+                                    : 'Order Cancellation',
+                                style: const TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF991B1B),
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                isIndo
+                                    ? 'Anda dapat membatalkan pesanan ini sebelum teknisi mulai mengerjakan layanan.'
+                                    : 'You can cancel this order before the technician begins work.',
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  color: Color(0xFF64748B),
+                                  height: 1.35,
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              SizedBox(
+                                width: double.infinity,
+                                child: OutlinedButton.icon(
+                                  onPressed: _cancelling ? null : _cancelOrder,
+                                  icon: _cancelling
+                                      ? const SizedBox(
+                                          width: 16,
+                                          height: 16,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: Color(0xFFDC2626),
+                                          ),
+                                        )
+                                      : const Icon(
+                                          Icons.cancel_outlined,
+                                          size: 18,
+                                        ),
+                                  label: Text(
+                                    _cancelling
+                                        ? (isIndo
+                                            ? 'Membatalkan...'
+                                            : 'Cancelling...')
+                                        : (isIndo
+                                            ? 'Batalkan Pesanan'
+                                            : 'Cancel Order'),
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: const Color(0xFFDC2626),
+                                    side: const BorderSide(
+                                      color: Color(0xFFFCA5A5),
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 12,
+                                    ),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                      ],
 
                       // 5. Bagian Rating & Ulasan (Khusus Selesai)
                       if (_order.status == 'selesai') ...[
@@ -1330,6 +1925,7 @@ class _PesananDetailScreenState extends State<PesananDetailScreen> {
                     ],
                   ),
                 ),
+              ),
 
                 // 6. Bottom Sticky Action Bar (1/4 Chat + 3/4 Action Button)
                 Container(

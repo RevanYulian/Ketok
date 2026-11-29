@@ -1,31 +1,42 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../l10n/app_localizations.dart';
 import '../widgets/ketok_colors.dart';
 import '../services/app_config_service.dart';
+import '../services/banner_service.dart';
+import '../utils/mitra_availability.dart';
 import 'app.dart';
 import 'quick_menu/jasa_detail_screen.dart';
 import 'quick_menu/jasa_kategori_screen.dart';
 import 'quick_menu/quick_menu_shared.dart';
 import 'quick_menu/cari_jasa_screen.dart';
+import 'quick_menu/semua_kategori_screen.dart';
 import 'quick_menu/tips_artikel_screen.dart';
 import 'quick_menu/tips_detail_screen.dart';
 import 'quick_menu/jasa_populer_screen.dart';
 
 class BerandaScreen extends StatefulWidget {
-  const BerandaScreen({super.key});
+  final String? userName;
+
+  const BerandaScreen({super.key, this.userName});
 
   @override
   State<BerandaScreen> createState() => _BerandaScreenState();
 }
 
-class _BerandaScreenState extends State<BerandaScreen> {
+class _BerandaScreenState extends State<BerandaScreen>
+    with WidgetsBindingObserver {
   final _searchController = TextEditingController();
   late Future<List<_PopularService>> _popularServicesFuture;
   late Future<List<Map<String, dynamic>>> _tipsFuture;
   final String _searchTerm = '';
+  String? _loadedUserName;
+  RealtimeChannel? _availabilityRealtime;
+  Timer? _availabilityTimer;
+  Timer? _availabilityDebounce;
 
   List<(String, IconData)> _getLocalizedCategories(BuildContext context) {
     final isIndo = context.l10n.isIndonesian;
@@ -42,12 +53,110 @@ class _BerandaScreenState extends State<BerandaScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _popularServicesFuture = _loadPopularServices();
     _tipsFuture = _loadTips();
+    _loadUserName();
+    _subscribeAvailabilityRealtime();
+    _availabilityTimer = Timer.periodic(
+      const Duration(seconds: 30),
+      (_) => _refreshPopularServicesOnly(),
+    );
+  }
+
+  void _subscribeAvailabilityRealtime() {
+    _availabilityRealtime?.unsubscribe();
+    _availabilityRealtime = Supabase.instance.client
+        .channel('pelanggan_beranda_availability')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'mitra_jadwal_kerja',
+          callback: (_) => _scheduleAvailabilityRefresh(),
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'mitra_profil',
+          callback: (_) => _scheduleAvailabilityRefresh(),
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'mitra_layanan',
+          callback: (_) => _scheduleAvailabilityRefresh(),
+        )
+        .subscribe();
+  }
+
+  void _scheduleAvailabilityRefresh() {
+    _availabilityDebounce?.cancel();
+    _availabilityDebounce = Timer(const Duration(milliseconds: 200), () {
+      _refreshPopularServicesOnly();
+    });
+  }
+
+  void _refreshPopularServicesOnly() {
+    if (!mounted) return;
+    setState(() {
+      _popularServicesFuture = _loadPopularServices();
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      _refreshPopularServicesOnly();
+    }
+  }
+
+  Future<void> _loadUserName() async {
+    final client = Supabase.instance.client;
+    final authUser = client.auth.currentUser;
+    if (authUser == null) return;
+    try {
+      final profile = await client
+          .from('users')
+          .select('nama')
+          .eq('auth_uid', authUser.id)
+          .maybeSingle();
+      final dbName = (profile?['nama'] as String?)?.trim();
+      final metaName =
+          (authUser.userMetadata?['full_name'] ??
+                  authUser.userMetadata?['name'])
+              ?.toString()
+              .trim();
+      final resolved = (dbName != null && dbName.isNotEmpty)
+          ? dbName
+          : (metaName != null && metaName.isNotEmpty)
+          ? metaName
+          : authUser.email?.split('@').first;
+      if (mounted && resolved != null && resolved.isNotEmpty) {
+        setState(() => _loadedUserName = resolved);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _refreshHome() async {
+    await Future.wait([
+      AppConfigService.instance.loadConfig(),
+      BannerService.instance.loadBanners(),
+    ]);
+    if (mounted) {
+      setState(() {
+        _popularServicesFuture = _loadPopularServices();
+        _tipsFuture = _loadTips();
+      });
+      await Future.wait([_popularServicesFuture, _tipsFuture, _loadUserName()]);
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _availabilityTimer?.cancel();
+    _availabilityDebounce?.cancel();
+    _availabilityRealtime?.unsubscribe();
     _searchController.dispose();
     super.dispose();
   }
@@ -63,9 +172,21 @@ class _BerandaScreenState extends State<BerandaScreen> {
               child: const KetokScreenHeader(),
             ),
             Expanded(
-              child: CustomScrollView(
-                slivers: [
-                  const SliverToBoxAdapter(child: _GreetingSection()),
+              child: RefreshIndicator(
+                onRefresh: _refreshHome,
+                color: KetokColors.primary,
+                child: CustomScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  slivers: [
+                  SliverToBoxAdapter(
+                    child: _GreetingSection(
+                      userName:
+                          (widget.userName != null &&
+                              widget.userName!.trim().isNotEmpty)
+                          ? widget.userName!.trim()
+                          : _loadedUserName,
+                    ),
+                  ),
                   SliverToBoxAdapter(
                     child: _HomeSearchBar(
                       onTap: () => Navigator.push<void>(
@@ -256,6 +377,7 @@ class _BerandaScreenState extends State<BerandaScreen> {
           ],
         ),
       ),
+    ),
     ],
   ),
 ),
@@ -285,8 +407,23 @@ class _BerandaScreenState extends State<BerandaScreen> {
         .inFilter('id_user', mitraIds);
     final profiles = await client
         .from('mitra_profil')
-        .select('user_id, nama_usaha')
+        .select('user_id, nama_usaha, status_online')
         .inFilter('user_id', mitraIds);
+    final schedulesByMitra = <int, List<Map<String, dynamic>>>{};
+    try {
+      final scheduleRows = await client
+          .from('mitra_jadwal_kerja')
+          .select('mitra_id, hari, aktif, jam_mulai, jam_selesai')
+          .inFilter('mitra_id', mitraIds);
+      for (final s in scheduleRows) {
+        final mid = s['mitra_id'];
+        if (mid is int) {
+          schedulesByMitra.putIfAbsent(mid, () => []).add(
+                Map<String, dynamic>.from(s),
+              );
+        }
+      }
+    } catch (_) {}
     final categories = await client
         .from('kategori_layanan')
         .select('id_katagori, nama_katagori, kelompok, deskripsi')
@@ -298,6 +435,10 @@ class _BerandaScreenState extends State<BerandaScreen> {
     final companies = {
       for (final row in profiles)
         row['user_id'] as int: row['nama_usaha'] as String? ?? '',
+    };
+    final onlineMap = {
+      for (final row in profiles)
+        row['user_id'] as int: row['status_online'] == true,
     };
     final categoryRows = {
       for (final row in categories) row['id_katagori'] as int: row,
@@ -316,21 +457,27 @@ class _BerandaScreenState extends State<BerandaScreen> {
       final displayDesc = (rawDesc != null && rawDesc.isNotEmpty)
           ? rawDesc
           : (category?['deskripsi'] as String? ?? 'Layanan profesional dari mitra.');
+      final mitraId = row['mitra_id'] as int;
+      final availability = MitraAvailabilityEvaluator.evaluate(
+        isOnline: onlineMap[mitraId] ?? false,
+        schedules: schedulesByMitra[mitraId] ?? const [],
+      );
 
       return _PopularService(
         name: displayName,
-        company: companies[row['mitra_id']]?.isNotEmpty == true
-            ? companies[row['mitra_id']]!
-            : userNames[row['mitra_id']] ?? 'Mitra Ketok',
+        company: companies[mitraId]?.isNotEmpty == true
+            ? companies[mitraId]!
+            : userNames[mitraId] ?? 'Mitra Ketok',
         description: displayDesc,
         price: row['tarif_mulai'],
         visitPrice: row['biaya_kunjungan'] ?? 50000,
         unit: row['satuan_tarif'] as String? ?? 'per layanan',
-        mitraId: row['mitra_id'] as int,
+        mitraId: mitraId,
         categoryId: row['katagori_id'] as int,
         categoryName: menuName,
         icon: _iconForCategory(categoryName),
         photoUrl: row['foto_url'] as String?,
+        availability: availability,
       );
     }).toList();
   }
@@ -396,6 +543,7 @@ class _PopularService {
   final IconData icon;
   final String? photoUrl;
   final int mitraId;
+  final MitraAvailabilityResult availability;
 
   const _PopularService({
     required this.name,
@@ -408,24 +556,32 @@ class _PopularService {
     required this.categoryName,
     required this.icon,
     required this.mitraId,
+    this.availability = const MitraAvailabilityResult(
+      status: MitraAvailabilityStatus.available,
+    ),
     this.photoUrl,
   });
 }
 
 class _GreetingSection extends StatelessWidget {
-  const _GreetingSection();
+  final String? userName;
 
-  @override
+  const _GreetingSection({this.userName});
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final displayName = (userName != null && userName!.isNotEmpty)
+        ? userName!
+        : (l10n.isIndonesian ? 'Pengguna Ketok' : 'Ketok User');
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            l10n.isIndonesian ? 'Halo, Pengguna Ketok' : 'Hello, Ketok User',
+            l10n.isIndonesian ? 'Halo, $displayName' : 'Hello, $displayName',
             style: const TextStyle(color: KetokColors.textMuted),
           ),
           const SizedBox(height: 2),
@@ -549,6 +705,7 @@ class _InfoBannerSectionState extends State<_InfoBannerSection> {
   Timer? _autoSlideTimer;
   int _currentPage = 0;
   int _bannerCount = 3;
+  final Map<String, Uint8List> _decodedDataUris = <String, Uint8List>{};
 
   @override
   void initState() {
@@ -577,132 +734,230 @@ class _InfoBannerSectionState extends State<_InfoBannerSection> {
     super.dispose();
   }
 
+  VoidCallback? _resolveBannerTap(BuildContext context, String target) {
+    switch (target) {
+      case 'none':
+        return null;
+      case 'jasa_populer':
+        return () => Navigator.push<void>(
+          context,
+          MaterialPageRoute(builder: (_) => const JasaPopulerScreen()),
+        );
+      case 'semua_kategori':
+        return () => Navigator.push<void>(
+          context,
+          MaterialPageRoute(builder: (_) => const SemuaKategoriScreen()),
+        );
+      case 'tips_artikel':
+        return () => Navigator.push<void>(
+          context,
+          MaterialPageRoute(builder: (_) => const TipsArtikelScreen()),
+        );
+      case 'cari_jasa':
+      default:
+        return widget.onTap;
+    }
+  }
+
+  Uint8List? _decodeDataUri(String uri) {
+    final cached = _decodedDataUris[uri];
+    if (cached != null) return cached;
+    try {
+      final bytes = UriData.parse(uri).contentAsBytes();
+      _decodedDataUris[uri] = bytes;
+      return bytes;
+    } catch (_) {
+      return null;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final isIndo = context.l10n.isIndonesian;
-    return ValueListenableBuilder<AppConfig?>(
-      valueListenable: AppConfigService.instance.configNotifier,
-      builder: (context, config, _) {
-        final bannerUrl = config?.bannerPromoUrl;
-        final hasCustomBanner = bannerUrl != null &&
-            (bannerUrl.startsWith('http://') || bannerUrl.startsWith('https://'));
+    return ValueListenableBuilder<List<AppBanner>>(
+      valueListenable: BannerService.instance.bannersNotifier,
+      builder: (context, dynamicBanners, _) {
+        return ValueListenableBuilder<AppConfig?>(
+          valueListenable: AppConfigService.instance.configNotifier,
+          builder: (context, config, _) {
+            final banners = <Widget>[];
 
-        final banners = <Widget>[
-          if (hasCustomBanner)
-            _buildImageBanner(context, bannerUrl)
-          else
-            _buildGradientBanner(
-              gradient: const LinearGradient(
-                colors: [Color(0xFF1E293B), Color(0xFF0F172A)],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ),
-              tag: isIndo ? 'PROMO SPESIAL' : 'SPECIAL PROMO',
-              tagColor: const Color(0xFF38BDF8),
-              title: isIndo ? 'Diskon 30% Layanan Pertama' : '30% Off First Service',
-              subtitle: isIndo
-                  ? 'Khusus pengguna baru Ketok. Tukang & teknisi profesional bergaransi.'
-                  : 'Exclusive for new Ketok users. Guaranteed professional handymen & technicians.',
-              icon: Icons.handyman_rounded,
-            ),
-          _buildGradientBanner(
-            gradient: const LinearGradient(
-              colors: [Color(0xFF065F46), Color(0xFF047857)],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-            tag: isIndo ? 'LAYANAN CEPAT' : 'FAST SERVICE',
-            tagColor: const Color(0xFF34D399),
-            title: isIndo ? 'Teknisi Siap Datang Cepat' : 'Technicians Ready Quickly',
-            subtitle: isIndo
-                ? 'Perbaikan darurat AC, pipa bocor & kelistrikan ditangani dalam hitungan jam.'
-                : 'Emergency repairs for AC, pipe leaks & electricity handled within hours.',
-            icon: Icons.flash_on_rounded,
-          ),
-          _buildGradientBanner(
-            gradient: const LinearGradient(
-              colors: [Color(0xFF312E81), Color(0xFF1E1B4B)],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-            tag: isIndo ? 'GARANSI LAYANAN' : 'SERVICE GUARANTEE',
-            tagColor: const Color(0xFFA5B4FC),
-            title: isIndo ? 'Tarif Pasti & Garansi Servis' : 'Fixed Rates & Service Warranty',
-            subtitle: isIndo
-                ? 'Transparan tanpa biaya tersembunyi dengan jaminan servis hingga 30 hari.'
-                : 'Transparent with no hidden fees and up to 30 days service warranty.',
-            icon: Icons.verified_user_rounded,
-          ),
-        ];
-
-        _bannerCount = banners.length;
-
-        return Column(
-          children: [
-            SizedBox(
-              height: 160,
-              child: PageView.builder(
-                controller: _pageController,
-                itemCount: banners.length,
-                onPageChanged: (index) {
-                  setState(() => _currentPage = index);
-                  _startTimer();
-                },
-                itemBuilder: (context, index) => Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: banners[index],
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: List.generate(banners.length, (index) {
-                final isActive = index == _currentPage;
-                return AnimatedContainer(
-                  duration: const Duration(milliseconds: 250),
-                  margin: const EdgeInsets.symmetric(horizontal: 3),
-                  height: 5,
-                  width: isActive ? 20 : 6,
-                  decoration: BoxDecoration(
-                    color: isActive ? KetokColors.primary : const Color(0xFFCBD5E1),
-                    borderRadius: BorderRadius.circular(3),
+            if (dynamicBanners.isNotEmpty) {
+              for (final banner in dynamicBanners) {
+                banners.add(
+                  _buildImageBanner(
+                    context,
+                    banner.gambarUrl,
+                    onTap: _resolveBannerTap(context, banner.tautanTujuan),
                   ),
                 );
-              }),
-            ),
-          ],
+              }
+            } else {
+              final bannerUrl = config?.bannerPromoUrl;
+              final hasCustomBanner = bannerUrl != null &&
+                  (bannerUrl.startsWith('http://') ||
+                      bannerUrl.startsWith('https://') ||
+                      bannerUrl.startsWith('data:image/'));
+
+              if (hasCustomBanner) {
+                banners.add(
+                  _buildImageBanner(context, bannerUrl, onTap: widget.onTap),
+                );
+              } else {
+                banners.add(
+                  _buildGradientBanner(
+                    gradient: const LinearGradient(
+                      colors: [Color(0xFF1E293B), Color(0xFF0F172A)],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    ),
+                    tag: isIndo ? 'PROMO SPESIAL' : 'SPECIAL PROMO',
+                    tagColor: const Color(0xFF38BDF8),
+                    title: isIndo
+                        ? 'Diskon 30% Layanan Pertama'
+                        : '30% Off First Service',
+                    subtitle: isIndo
+                        ? 'Khusus pengguna baru Ketok. Tukang & teknisi profesional bergaransi.'
+                        : 'Exclusive for new Ketok users. Guaranteed professional handymen & technicians.',
+                    icon: Icons.handyman_rounded,
+                  ),
+                );
+              }
+
+              banners.addAll([
+                _buildGradientBanner(
+                  gradient: const LinearGradient(
+                    colors: [Color(0xFF065F46), Color(0xFF047857)],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                  ),
+                  tag: isIndo ? 'LAYANAN CEPAT' : 'FAST SERVICE',
+                  tagColor: const Color(0xFF34D399),
+                  title: isIndo
+                      ? 'Teknisi Siap Datang Cepat'
+                      : 'Technicians Ready Quickly',
+                  subtitle: isIndo
+                      ? 'Perbaikan darurat AC, pipa bocor & kelistrikan ditangani dalam hitungan jam.'
+                      : 'Emergency repairs for AC, pipe leaks & electricity handled within hours.',
+                  icon: Icons.flash_on_rounded,
+                ),
+                _buildGradientBanner(
+                  gradient: const LinearGradient(
+                    colors: [Color(0xFF312E81), Color(0xFF1E1B4B)],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                  ),
+                  tag: isIndo ? 'GARANSI LAYANAN' : 'SERVICE GUARANTEE',
+                  tagColor: const Color(0xFFA5B4FC),
+                  title: isIndo
+                      ? 'Tarif Pasti & Garansi Servis'
+                      : 'Fixed Rates & Service Warranty',
+                  subtitle: isIndo
+                      ? 'Transparan tanpa biaya tersembunyi dengan jaminan servis hingga 30 hari.'
+                      : 'Transparent with no hidden fees and up to 30 days service warranty.',
+                  icon: Icons.verified_user_rounded,
+                ),
+              ]);
+            }
+
+            _bannerCount = banners.length;
+            if (_currentPage >= _bannerCount) {
+              _currentPage = 0;
+            }
+
+            return Column(
+              children: [
+                SizedBox(
+                  height: 160,
+                  child: PageView.builder(
+                    controller: _pageController,
+                    itemCount: banners.length,
+                    onPageChanged: (index) {
+                      setState(() => _currentPage = index);
+                      _startTimer();
+                    },
+                    itemBuilder: (context, index) => Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: banners[index],
+                    ),
+                  ),
+                ),
+                if (banners.length > 1) ...[
+                  const SizedBox(height: 10),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: List.generate(banners.length, (index) {
+                      final isActive = index == _currentPage;
+                      return AnimatedContainer(
+                        duration: const Duration(milliseconds: 250),
+                        margin: const EdgeInsets.symmetric(horizontal: 3),
+                        height: 5,
+                        width: isActive ? 20 : 6,
+                        decoration: BoxDecoration(
+                          color: isActive
+                              ? KetokColors.primary
+                              : const Color(0xFFCBD5E1),
+                          borderRadius: BorderRadius.circular(3),
+                        ),
+                      );
+                    }),
+                  ),
+                ],
+              ],
+            );
+          },
         );
       },
     );
   }
 
-  Widget _buildImageBanner(BuildContext context, String url) {
+  Widget _buildImageBanner(
+    BuildContext context,
+    String url, {
+    VoidCallback? onTap,
+  }) {
     final isIndo = context.l10n.isIndonesian;
+    final fallbackBanner = _buildGradientBanner(
+      gradient: const LinearGradient(
+        colors: [Color(0xFF1E293B), Color(0xFF0F172A)],
+      ),
+      tag: isIndo ? 'PROMO SPESIAL' : 'SPECIAL PROMO',
+      tagColor: const Color(0xFF38BDF8),
+      title: isIndo ? 'Diskon 30% Layanan Pertama' : '30% Off First Service',
+      subtitle: isIndo
+          ? 'Khusus pengguna baru Ketok. Tukang & teknisi terpercaya.'
+          : 'Exclusive for new Ketok users. Trusted handymen & technicians.',
+      icon: Icons.handyman_rounded,
+    );
+
+    Widget imageWidget;
+    if (url.startsWith('data:image/')) {
+      final bytes = _decodeDataUri(url);
+      imageWidget = bytes != null
+          ? Image.memory(
+              bytes,
+              fit: BoxFit.cover,
+              width: double.infinity,
+              height: double.infinity,
+              errorBuilder: (context, error, stackTrace) => fallbackBanner,
+            )
+          : fallbackBanner;
+    } else {
+      imageWidget = Image.network(
+        url,
+        fit: BoxFit.cover,
+        width: double.infinity,
+        height: double.infinity,
+        errorBuilder: (context, error, stackTrace) => fallbackBanner,
+      );
+    }
+
     return InkWell(
-      onTap: widget.onTap,
+      onTap: onTap,
       borderRadius: BorderRadius.circular(18),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(18),
-        child: AspectRatio(
-          aspectRatio: 16 / 7,
-          child: Image.network(
-            url,
-            fit: BoxFit.cover,
-            errorBuilder: (context, error, stackTrace) => _buildGradientBanner(
-              gradient: const LinearGradient(
-                colors: [Color(0xFF1E293B), Color(0xFF0F172A)],
-              ),
-              tag: isIndo ? 'PROMO SPESIAL' : 'SPECIAL PROMO',
-              tagColor: const Color(0xFF38BDF8),
-              title: isIndo ? 'Diskon 30% Layanan Pertama' : '30% Off First Service',
-              subtitle: isIndo
-                  ? 'Khusus pengguna baru Ketok. Tukang & teknisi terpercaya.'
-                  : 'Exclusive for new Ketok users. Trusted handymen & technicians.',
-              icon: Icons.handyman_rounded,
-            ),
-          ),
-        ),
+        child: AspectRatio(aspectRatio: 16 / 7, child: imageWidget),
       ),
     );
   }
@@ -880,19 +1135,51 @@ class _ServiceTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isIndo = context.l10n.isIndonesian;
+    final isAvailable = service.availability.isAvailable;
+
+    final thumbChild = service.photoUrl != null
+        ? Image.network(
+            service.photoUrl!,
+            fit: BoxFit.cover,
+            errorBuilder: (context, error, stackTrace) => Container(
+              color: KetokColors.primary.withValues(alpha: 0.05),
+              child: Icon(
+                service.icon,
+                size: 36,
+                color: isAvailable ? KetokColors.primary : const Color(0xFF94A3B8),
+              ),
+            ),
+          )
+        : Container(
+            color: isAvailable
+                ? KetokColors.primary.withValues(alpha: 0.05)
+                : const Color(0xFFE2E8F0),
+            child: Icon(
+              service.icon,
+              size: 36,
+              color: isAvailable ? KetokColors.primary : const Color(0xFF94A3B8),
+            ),
+          );
+
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: isAvailable ? Colors.white : const Color(0xFFF1F5F9),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFE2E8F0), width: 1.1),
-        boxShadow: [
-          BoxShadow(
-            color: const Color(0xFF0F172A).withValues(alpha: 0.04),
-            blurRadius: 10,
-            offset: const Offset(0, 3),
-          ),
-        ],
+        border: Border.all(
+          color: isAvailable ? const Color(0xFFE2E8F0) : const Color(0xFFCBD5E1),
+          width: 1.1,
+        ),
+        boxShadow: isAvailable
+            ? [
+                BoxShadow(
+                  color: const Color(0xFF0F172A).withValues(alpha: 0.04),
+                  blurRadius: 10,
+                  offset: const Offset(0, 3),
+                ),
+              ]
+            : null,
       ),
       child: Material(
         color: Colors.transparent,
@@ -919,18 +1206,11 @@ class _ServiceTile extends StatelessWidget {
                       ),
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(14),
-                        child: service.photoUrl != null
-                            ? Image.network(
-                                service.photoUrl!,
-                                fit: BoxFit.cover,
-                                errorBuilder: (context, error, stackTrace) => Container(
-                                  color: KetokColors.primary.withValues(alpha: 0.05),
-                                  child: Icon(service.icon, size: 36, color: KetokColors.primary),
-                                ),
-                              )
-                            : Container(
-                                color: KetokColors.primary.withValues(alpha: 0.05),
-                                child: Icon(service.icon, size: 36, color: KetokColors.primary),
+                        child: isAvailable
+                            ? thumbChild
+                            : ColorFiltered(
+                                colorFilter: ketokGreyscaleColorFilter,
+                                child: thumbChild,
                               ),
                       ),
                     ),
@@ -949,10 +1229,12 @@ class _ServiceTile extends StatelessWidget {
                                   service.name,
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 16,
                                     fontWeight: FontWeight.w800,
-                                    color: Color(0xFF0F172A),
+                                    color: isAvailable
+                                        ? const Color(0xFF0F172A)
+                                        : const Color(0xFF64748B),
                                     height: 1.25,
                                   ),
                                 ),
@@ -961,20 +1243,30 @@ class _ServiceTile extends StatelessWidget {
                               Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                                 decoration: BoxDecoration(
-                                  color: const Color(0xFFFEF3C7),
+                                  color: isAvailable
+                                      ? const Color(0xFFFEF3C7)
+                                      : const Color(0xFFE2E8F0),
                                   borderRadius: BorderRadius.circular(6),
                                 ),
-                                child: const Row(
+                                child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    Icon(Icons.star_rounded, size: 14, color: Color(0xFFD97706)),
-                                    SizedBox(width: 3),
+                                    Icon(
+                                      Icons.star_rounded,
+                                      size: 14,
+                                      color: isAvailable
+                                          ? const Color(0xFFD97706)
+                                          : const Color(0xFF64748B),
+                                    ),
+                                    const SizedBox(width: 3),
                                     Text(
                                       '4.9',
                                       style: TextStyle(
                                         fontSize: 11,
                                         fontWeight: FontWeight.w800,
-                                        color: Color(0xFFB45309),
+                                        color: isAvailable
+                                            ? const Color(0xFFB45309)
+                                            : const Color(0xFF64748B),
                                       ),
                                     ),
                                   ],
@@ -1000,6 +1292,26 @@ class _ServiceTile extends StatelessWidget {
                                     fontSize: 12,
                                     fontWeight: FontWeight.w600,
                                     color: Color(0xFF64748B),
+                                  ),
+                                ),
+                              ),
+                              Container(
+                                margin: const EdgeInsets.only(left: 6),
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: isAvailable
+                                      ? const Color(0xFFECFDF5)
+                                      : const Color(0xFFE2E8F0),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  service.availability.badgeLabel(isIndo),
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                    color: isAvailable
+                                        ? const Color(0xFF059669)
+                                        : const Color(0xFF475569),
                                   ),
                                 ),
                               ),
@@ -1034,7 +1346,7 @@ class _ServiceTile extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            context.l10n.isIndonesian ? 'Mulai dari' : 'Starts from',
+                            isIndo ? 'Mulai dari' : 'Starts from',
                             style: const TextStyle(
                               fontSize: 10.5,
                               fontWeight: FontWeight.w600,
@@ -1044,10 +1356,12 @@ class _ServiceTile extends StatelessWidget {
                           const SizedBox(height: 1),
                           Text(
                             formatServicePrice(service.price),
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 16.5,
                               fontWeight: FontWeight.w800,
-                              color: Color(0xFF0F172A),
+                              color: isAvailable
+                                  ? const Color(0xFF0F172A)
+                                  : const Color(0xFF64748B),
                             ),
                           ),
                         ],

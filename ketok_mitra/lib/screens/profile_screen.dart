@@ -22,6 +22,8 @@ class ProfileScreen extends StatelessWidget {
   final String approvalStatus;
   final String? photoUrl;
   final bool isOnline;
+  final int completedOrdersCount;
+  final double rating;
   final ValueChanged<bool> onOnlineChanged;
   final VoidCallback onLogout;
   final VoidCallback? onProfileUpdated;
@@ -35,13 +37,15 @@ class ProfileScreen extends StatelessWidget {
     required this.approvalStatus,
     this.photoUrl,
     required this.isOnline,
+    this.completedOrdersCount = 0,
+    this.rating = 0.0,
     required this.onOnlineChanged,
     required this.onLogout,
     this.onProfileUpdated,
     this.onNotificationTap,
   });
 
-  String get _displayName => userName == 'Mitra' ? 'Budi Santoso' : userName;
+  String get _displayName => userName.trim().isNotEmpty ? userName : 'Mitra';
 
   @override
   Widget build(BuildContext context) {
@@ -63,143 +67,150 @@ class ProfileScreen extends StatelessWidget {
                       ),
             ),
             Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(16, 2, 16, 32),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _buildAccountCard(context),
-                    const SizedBox(height: 22),
-                    _buildOnlineCard(context),
-                    const SizedBox(height: 16),
-                    _buildStats(context),
-                    const SizedBox(height: 24),
-                    _buildSectionLabel(l10n.sectionMitraService),
-                    _buildSettingsGroup([
-                      _SettingItem(
-                        Icons.badge_outlined,
-                        l10n.ktpVerificationTitle,
-                        l10n.ktpStatusItemSubtitle,
-                        () => _openVerifikasiKtp(context),
-                        trailingBadge: _buildKtpBadge(context),
-                      ),
-                      _SettingItem(
-                        Icons.build_circle_outlined,
-                        l10n.servicesAndRates,
-                        isApproved ? l10n.servicesAndRatesSubtitle : l10n.lockedWaitingKtp,
-                        isApproved ? () => _openWorkManagement(context, 'services') : () => _showLockedWorkManagement(context),
-                        isLocked: !isApproved,
-                      ),
-                      _SettingItem(
-                        Icons.event_available_outlined,
-                        l10n.workSchedule,
-                        isApproved ? l10n.workScheduleSubtitle : l10n.lockedWaitingKtp,
-                        isApproved ? () => _openWorkManagement(context, 'schedule') : () => _showLockedWorkManagement(context),
-                        isLocked: !isApproved,
-                      ),
-                      _SettingItem(
-                        Icons.verified_user_outlined,
-                        l10n.extraCertificates,
-                        isApproved ? l10n.extraCertificatesSubtitle : l10n.lockedWaitingKtp,
-                        isApproved ? () => _openWorkManagement(context, 'certificate') : () => _showLockedWorkManagement(context),
-                        isLocked: !isApproved,
-                      ),
-                    ]),
-                    const SizedBox(height: 22),
-                    _buildSectionLabel(l10n.sectionSecurity),
-                    _buildSettingsGroup([
-                      _SettingItem(
-                        Icons.notifications_outlined,
-                        l10n.notificationCenter,
-                        l10n.notificationCenterSubtitle,
-                        onNotificationTap ??
-                            () => Navigator.push(
-                                  context,
-                                  MaterialPageRoute(
-                                    builder: (_) => const NotifikasiScreen(),
+              child: RefreshIndicator(
+                onRefresh: () async {
+                  onProfileUpdated?.call();
+                  await Future.delayed(const Duration(milliseconds: 400));
+                },
+                color: KetokColors.darkPrimary,
+                child: SingleChildScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  padding: const EdgeInsets.fromLTRB(16, 2, 16, 32),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _buildAccountCard(context),
+                      const SizedBox(height: 22),
+                      _buildOnlineCard(context),
+                      const SizedBox(height: 16),
+                      _buildStats(context),
+                      const SizedBox(height: 24),
+                      _buildSectionLabel(l10n.sectionMitraService),
+                      _buildSettingsGroup([
+                        _SettingItem(
+                          Icons.badge_outlined,
+                          l10n.ktpVerificationTitle,
+                          l10n.ktpStatusItemSubtitle,
+                          () => _openVerifikasiKtp(context),
+                          trailingBadge: _buildKtpBadge(context),
+                        ),
+                        _SettingItem(
+                          Icons.build_circle_outlined,
+                          l10n.servicesAndRates,
+                          isApproved ? l10n.servicesAndRatesSubtitle : l10n.lockedWaitingKtp,
+                          isApproved ? () => _openWorkManagement(context, 'services') : () => _showLockedWorkManagement(context),
+                          isLocked: !isApproved,
+                        ),
+                        _SettingItem(
+                          Icons.event_available_outlined,
+                          l10n.workSchedule,
+                          isApproved ? l10n.workScheduleSubtitle : l10n.lockedWaitingKtp,
+                          isApproved ? () => _openWorkManagement(context, 'schedule') : () => _showLockedWorkManagement(context),
+                          isLocked: !isApproved,
+                        ),
+                        _SettingItem(
+                          Icons.verified_user_outlined,
+                          l10n.extraCertificates,
+                          isApproved ? l10n.extraCertificatesSubtitle : l10n.lockedWaitingKtp,
+                          isApproved ? () => _openWorkManagement(context, 'certificate') : () => _showLockedWorkManagement(context),
+                          isLocked: !isApproved,
+                        ),
+                      ]),
+                      const SizedBox(height: 22),
+                      _buildSectionLabel(l10n.sectionSecurity),
+                      _buildSettingsGroup([
+                        _SettingItem(
+                          Icons.notifications_outlined,
+                          l10n.notificationCenter,
+                          l10n.notificationCenterSubtitle,
+                          onNotificationTap ??
+                              () => Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => const NotifikasiScreen(),
+                                    ),
                                   ),
-                                ),
-                      ),
-                      _SettingItem(
-                        Icons.notifications_active_outlined,
-                        l10n.orderNotifications,
-                        l10n.orderNotificationsSubtitle,
-                        () => _showComingSoon(context),
-                        toggle: true,
-                      ),
-                      _SettingItem(
-                        Icons.lock_outline_rounded,
-                        l10n.accountSecurity,
-                        l10n.accountSecuritySubtitle,
-                        () => Navigator.push(context, MaterialPageRoute(builder: (_) => const UbahSandiScreen())),
-                      ),
-                      _SettingItem(
-                        Icons.translate_rounded,
-                        l10n.appLanguage,
-                        l10n.currentLanguageName,
-                        () => _showLanguageModal(context),
-                      ),
-                    ]),
-                    const SizedBox(height: 22),
-
-                    _buildSectionLabel(l10n.sectionHelp),
-                    _buildSettingsGroup([
-                      _SettingItem(
-                        Icons.help_outline_rounded,
-                        l10n.helpCenter,
-                        '',
-                        () => Navigator.push(context, MaterialPageRoute(builder: (_) => const BantuanScreen())),
-                      ),
-                      _SettingItem(
-                        Icons.gavel_rounded,
-                        l10n.termsConditions,
-                        '',
-                        () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SyaratKetentuanScreen())),
-                      ),
-                      _SettingItem(
-                        Icons.shield_outlined,
-                        l10n.privacyPolicy,
-                        '',
-                        () => Navigator.push(context, MaterialPageRoute(builder: (_) => const KebijakanPrivasiScreen())),
-                      ),
-                    ]),
-                    const SizedBox(height: 28),
-                    SizedBox(
-                      width: double.infinity,
-                      child: FilledButton.icon(
-                        onPressed: () => _confirmLogout(context),
-                        icon: const Icon(Icons.logout_rounded),
-                        label: Text(l10n.logoutButton),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: const Color(0xFFFFD8D6),
-                          foregroundColor: const Color(0xFF9B1C1C),
-                          minimumSize: const Size.fromHeight(44),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(8),
+                        ),
+                        _SettingItem(
+                          Icons.notifications_active_outlined,
+                          l10n.orderNotifications,
+                          l10n.orderNotificationsSubtitle,
+                          () => _showComingSoon(context),
+                          toggle: true,
+                        ),
+                        _SettingItem(
+                          Icons.lock_outline_rounded,
+                          l10n.accountSecurity,
+                          l10n.accountSecuritySubtitle,
+                          () => Navigator.push(context, MaterialPageRoute(builder: (_) => const UbahSandiScreen())),
+                        ),
+                        _SettingItem(
+                          Icons.translate_rounded,
+                          l10n.appLanguage,
+                          l10n.currentLanguageName,
+                          () => _showLanguageModal(context),
+                        ),
+                      ]),
+                      const SizedBox(height: 22),
+                      _buildSectionLabel(l10n.sectionHelp),
+                      _buildSettingsGroup([
+                        _SettingItem(
+                          Icons.help_outline_rounded,
+                          l10n.helpCenter,
+                          '',
+                          () => Navigator.push(context, MaterialPageRoute(builder: (_) => const BantuanScreen())),
+                        ),
+                        _SettingItem(
+                          Icons.gavel_rounded,
+                          l10n.termsConditions,
+                          '',
+                          () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SyaratKetentuanScreen())),
+                        ),
+                        _SettingItem(
+                          Icons.shield_outlined,
+                          l10n.privacyPolicy,
+                          '',
+                          () => Navigator.push(context, MaterialPageRoute(builder: (_) => const KebijakanPrivasiScreen())),
+                        ),
+                      ]),
+                      const SizedBox(height: 28),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          onPressed: onLogout,
+                          icon: const Icon(Icons.logout_rounded),
+                          label: Text(l10n.logoutButton),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFFFFD8D6),
+                            foregroundColor: const Color(0xFF9B1C1C),
+                            minimumSize: const Size.fromHeight(44),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8),
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 20),
-                    ValueListenableBuilder<AppConfig?>(
-                      valueListenable: AppConfigService.instance.configNotifier,
-                      builder: (context, config, _) {
-                        final version = config?.versiAplikasi ?? '1.0.0';
-                        final tagline = config?.tagline ?? 'Platform Jasa Teknisi On-Demand Terpercaya';
-                        return Center(
-                          child: Text(
-                            'Versi $version (Ketok Mitra)\n$tagline',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              fontSize: 11,
-                              color: Color(0xFF8B8F96),
-                              height: 1.8,
+                      const SizedBox(height: 20),
+                      ValueListenableBuilder<AppConfig?>(
+                        valueListenable: AppConfigService.instance.configNotifier,
+                        builder: (context, config, _) {
+                          final version = config?.versiAplikasi ?? '1.0.0';
+                          final tagline = config?.tagline ?? 'Platform Jasa Teknisi On-Demand Terpercaya';
+                          return Center(
+                            child: Text(
+                              'Versi $version (Ketok Mitra)\n$tagline',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: Color(0xFF8B8F96),
+                                height: 1.8,
+                              ),
                             ),
-                          ),
-                        );
-                      },
-                    ),
-                  ],
+                          );
+                        },
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -294,12 +305,14 @@ class ProfileScreen extends StatelessWidget {
 
   Widget _buildStats(BuildContext context) {
     final l10n = context.l10n;
+    final ratingDisplay = rating > 0 ? rating.toStringAsFixed(1) : '-';
+    final ordersDisplay = '$completedOrdersCount';
     return Row(
       children: [
         Expanded(
           child: _StatCard(
             icon: Icons.star_rounded,
-            value: '4.9',
+            value: ratingDisplay,
             label: l10n.ratingLabel,
           ),
         ),
@@ -307,7 +320,7 @@ class ProfileScreen extends StatelessWidget {
         Expanded(
           child: _StatCard(
             icon: Icons.verified_outlined,
-            value: '128',
+            value: ordersDisplay,
             label: l10n.ordersCompletedLabel,
           ),
         ),
@@ -315,7 +328,7 @@ class ProfileScreen extends StatelessWidget {
         Expanded(
           child: _StatCard(
             icon: Icons.bolt_rounded,
-            value: isOnline ? (l10n.isIndonesian ? 'Online' : 'Online') : (l10n.isIndonesian ? 'Offline' : 'Offline'),
+            value: isOnline ? 'Online' : 'Offline',
             label: l10n.statusLabel,
           ),
         ),
@@ -547,40 +560,6 @@ class ProfileScreen extends StatelessWidget {
     );
   }
 
-  void _confirmLogout(BuildContext context) {
-    final l10n = context.l10n;
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text(
-          l10n.logoutConfirmTitle,
-          style: const TextStyle(fontWeight: FontWeight.w800),
-        ),
-        content: Text(
-          l10n.logoutConfirmDesc,
-          style: const TextStyle(color: Color(0xFF475569)),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(l10n.cancel),
-          ),
-          FilledButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              onLogout();
-            },
-            style: FilledButton.styleFrom(
-              backgroundColor: const Color(0xFFEF4444),
-            ),
-            child: Text(l10n.logoutButton),
-          ),
-        ],
-      ),
-    );
-  }
-
   void _showLanguageModal(BuildContext context) {
     final l10n = context.l10n;
     showModalBottomSheet(
@@ -614,48 +593,30 @@ class ProfileScreen extends StatelessWidget {
                 color: Color(0xFF0F172A),
               ),
             ),
-            const SizedBox(height: 16),
-            _buildLanguageTile(context, 'Bahasa Indonesia (ID)', const Locale('id')),
-            const Divider(height: 1),
-            _buildLanguageTile(context, 'English (US)', const Locale('en')),
+            const SizedBox(height: 14),
+            _LanguageOption(
+              locale: const Locale('id', 'ID'),
+              flag: '🇮🇩',
+              name: 'Bahasa Indonesia',
+              isSelected: LocaleService.instance.currentLocale.languageCode == 'id',
+              onTap: () async {
+                await LocaleService.instance.setLocale(const Locale('id', 'ID'));
+                if (context.mounted) Navigator.pop(ctx);
+              },
+            ),
+            _LanguageOption(
+              locale: const Locale('en', 'US'),
+              flag: '🇺🇸',
+              name: 'English (US)',
+              isSelected: LocaleService.instance.currentLocale.languageCode == 'en',
+              onTap: () async {
+                await LocaleService.instance.setLocale(const Locale('en', 'US'));
+                if (context.mounted) Navigator.pop(ctx);
+              },
+            ),
           ],
         ),
       ),
-    );
-  }
-
-  Widget _buildLanguageTile(BuildContext context, String label, Locale targetLocale) {
-    final isSelected =
-        LocaleService.instance.currentLocale.languageCode == targetLocale.languageCode;
-    return ListTile(
-      contentPadding: EdgeInsets.zero,
-      title: Text(
-        label,
-        style: TextStyle(
-          fontSize: 14,
-          fontWeight: isSelected ? FontWeight.w800 : FontWeight.w500,
-          color: isSelected ? const Color(0xFF0F172A) : const Color(0xFF475569),
-        ),
-      ),
-      trailing: isSelected
-          ? const Icon(Icons.check_circle_rounded, color: Color(0xFF10B981))
-          : null,
-      onTap: () async {
-        await LocaleService.instance.setLocale(targetLocale);
-        if (!context.mounted) return;
-        Navigator.pop(context);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              targetLocale.languageCode == 'id'
-                  ? 'Bahasa aplikasi diubah ke Bahasa Indonesia.'
-                  : 'App language changed to English.',
-            ),
-            backgroundColor: const Color(0xFF10B981),
-            duration: const Duration(seconds: 2),
-          ),
-        );
-      },
     );
   }
 
@@ -697,25 +658,31 @@ class ProfileScreen extends StatelessWidget {
 
 class _MitraBadge extends StatelessWidget {
   final bool approved;
-
   const _MitraBadge({required this.approved});
 
   @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-    decoration: BoxDecoration(
-      color: approved ? const Color(0xFFE8F5E9) : const Color(0xFFFFF7ED),
-      borderRadius: BorderRadius.circular(14),
-    ),
-    child: Text(
-      approved ? context.l10n.partnerVerified : context.l10n.waitingApproval,
-      style: TextStyle(
-        fontSize: 10,
-        fontWeight: FontWeight.w700,
-        color: approved ? const Color(0xFF2E7D32) : const Color(0xFFC2410C),
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: approved ? const Color(0xFFE8F5E9) : const Color(0xFFFFF7ED),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: approved ? const Color(0xFF81C784) : const Color(0xFFFFB74D),
+          width: .8,
+        ),
       ),
-    ),
-  );
+      child: Text(
+        approved ? l10n.ktpVerified : l10n.ktpPending,
+        style: TextStyle(
+          fontSize: 10,
+          fontWeight: FontWeight.w700,
+          color: approved ? const Color(0xFF2E7D32) : const Color(0xFFC2410C),
+        ),
+      ),
+    );
+  }
 }
 
 class _StatCard extends StatelessWidget {
@@ -731,33 +698,24 @@ class _StatCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-    height: 108,
-    padding: const EdgeInsets.all(12),
+    padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
     decoration: BoxDecoration(
       color: Colors.white,
       borderRadius: BorderRadius.circular(10),
+      boxShadow: const [BoxShadow(color: Color(0x06000000), blurRadius: 4)],
     ),
     child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Container(
-          width: 30,
-          height: 30,
-          decoration: BoxDecoration(
-            color: KetokColors.surfaceLow,
-            borderRadius: BorderRadius.circular(5),
-          ),
-          child: Icon(icon, size: 17),
-        ),
-        const SizedBox(height: 8),
+        Icon(icon, size: 20, color: KetokColors.darkPrimary),
+        const SizedBox(height: 6),
         Text(
           value,
-          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w500),
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
         ),
+        const SizedBox(height: 2),
         Text(
           label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center,
           style: const TextStyle(
             fontSize: 10,
             color: KetokColors.onSurfaceVariant,
@@ -786,4 +744,50 @@ class _SettingItem {
     this.isLocked = false,
     this.trailingBadge,
   });
+}
+
+class _LanguageOption extends StatelessWidget {
+  final Locale locale;
+  final String flag;
+  final String name;
+  final bool isSelected;
+  final VoidCallback onTap;
+
+  const _LanguageOption({
+    required this.locale,
+    required this.flag,
+    required this.name,
+    required this.isSelected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: BoxDecoration(
+        color: isSelected ? const Color(0xFFF1F5F9) : Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: isSelected ? KetokColors.darkPrimary : const Color(0xFFE2E8F0),
+          width: isSelected ? 1.5 : 1,
+        ),
+      ),
+      child: ListTile(
+        onTap: onTap,
+        leading: Text(flag, style: const TextStyle(fontSize: 22)),
+        title: Text(
+          name,
+          style: TextStyle(
+            fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+            fontSize: 14,
+            color: isSelected ? KetokColors.darkPrimary : const Color(0xFF0F172A),
+          ),
+        ),
+        trailing: isSelected
+            ? const Icon(Icons.check_circle_rounded, color: KetokColors.darkPrimary, size: 20)
+            : null,
+      ),
+    );
+  }
 }

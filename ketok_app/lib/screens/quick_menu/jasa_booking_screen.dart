@@ -1,8 +1,8 @@
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../l10n/app_localizations.dart';
+import '../../utils/mitra_availability.dart';
 import '../../widgets/ketok_colors.dart';
 import '../profile/alamat_tersimpan_screen.dart';
 import 'jasa_pembayaran_screen.dart';
@@ -33,7 +33,10 @@ class _JasaBookingScreenState extends State<JasaBookingScreen> {
   final _noteController = TextEditingController();
   bool _saveAddressToAccount = false;
   DateTime _selectedDate = DateTime.now();
-  TimeOfDay _selectedTime = const TimeOfDay(hour: 9, minute: 0);
+  TimeOfDay _selectedTime = const TimeOfDay(hour: 8, minute: 0);
+  bool _isMitraBusy = false;
+  String? _busyReason;
+  bool _checkingAvailability = false;
 
   Map<String, dynamic>? _selectedVoucher;
   List<Map<String, dynamic>> _userVouchers = [];
@@ -54,6 +57,7 @@ class _JasaBookingScreenState extends State<JasaBookingScreen> {
     super.initState();
     _loadUserVouchers();
     _loadSavedAddresses();
+    _checkMitraAvailability();
   }
 
   @override
@@ -185,97 +189,137 @@ class _JasaBookingScreenState extends State<JasaBookingScreen> {
       lastDate: DateTime.now().add(const Duration(days: 90)),
       initialDate: _selectedDate,
     );
-    if (date != null) setState(() => _selectedDate = date);
+    if (date != null) {
+      setState(() => _selectedDate = date);
+      _checkMitraAvailability();
+    }
   }
 
-  void _pickTime() {
-    DateTime tempDateTime = DateTime(
-      2026,
-      1,
-      1,
-      _selectedTime.hour,
-      _selectedTime.minute,
-    );
+  Future<void> _checkMitraAvailability() async {
+    final mitraId = widget.service['mitra_id'];
+    setState(() => _checkingAvailability = true);
 
-    showModalBottomSheet(
+    try {
+      final client = Supabase.instance.client;
+      final startOfDay = DateTime(
+        _selectedDate.year,
+        _selectedDate.month,
+        _selectedDate.day,
+        0,
+        0,
+        0,
+      );
+      final endOfDay = DateTime(
+        _selectedDate.year,
+        _selectedDate.month,
+        _selectedDate.day,
+        23,
+        59,
+        59,
+      );
+
+      bool isBusy = false;
+      String? reason;
+
+      if (mitraId != null) {
+        final now = DateTime.now();
+        final isToday = _selectedDate.year == now.year &&
+            _selectedDate.month == now.month &&
+            _selectedDate.day == now.day;
+        final targetDateTime = isToday
+            ? now
+            : DateTime(
+                _selectedDate.year,
+                _selectedDate.month,
+                _selectedDate.day,
+                _selectedTime.hour,
+                _selectedTime.minute,
+              );
+
+        final profilRow = await client
+            .from('mitra_profil')
+            .select('status_online')
+            .eq('user_id', mitraId)
+            .maybeSingle();
+        final scheduleRowsRaw = await client
+            .from('mitra_jadwal_kerja')
+            .select('hari, aktif, jam_mulai, jam_selesai')
+            .eq('mitra_id', mitraId);
+        final scheduleRows = (scheduleRowsRaw as List<dynamic>)
+            .whereType<Map<String, dynamic>>()
+            .toList(growable: false);
+        final isOnline = profilRow?['status_online'] == true;
+        final scheduleCheck = MitraAvailabilityEvaluator.evaluate(
+          isOnline: isOnline,
+          schedules: scheduleRows,
+          at: targetDateTime,
+          checkOnlineStatus: isToday,
+          checkWorkingHours: isToday,
+        );
+
+        if (!scheduleCheck.isAvailable) {
+          isBusy = true;
+          reason = scheduleCheck.detailMessage(
+            mounted ? context.l10n.isIndonesian : true,
+          );
+        } else {
+          // Cek apakah ada pesanan pada tanggal ini yang belum selesai (berlaku sehari penuh)
+          final activeOrdersToday = await client
+              .from('pesanan')
+              .select('id_pesanan, status, jadwal')
+              .eq('mitra_id', mitraId)
+              .inFilter('status', ['diproses', 'menuju_lokasi', 'dikerjakan'])
+              .gte('jadwal', startOfDay.toIso8601String())
+              .lte('jadwal', endOfDay.toIso8601String());
+
+          if (activeOrdersToday.isNotEmpty) {
+            isBusy = true;
+            reason =
+                'Mitra sudah memiliki pesanan aktif pada tanggal ini. Mitra baru tersedia lagi setelah pengerjaan selesai dikonfirmasi.';
+          } else if (isToday) {
+            final ongoingNow = await client
+                .from('pesanan')
+                .select('id_pesanan, status')
+                .eq('mitra_id', mitraId)
+                .inFilter('status', ['menuju_lokasi', 'dikerjakan'])
+                .limit(1);
+
+            if (ongoingNow.isNotEmpty) {
+              isBusy = true;
+              reason =
+                  'Mitra saat ini sedang dalam pengerjaan di pelanggan lain. Mitra baru tersedia lagi setelah pengerjaan selesai dikonfirmasi.';
+            }
+          }
+        }
+      }
+
+      if (mounted) {
+        setState(() {
+          _isMitraBusy = isBusy;
+          _busyReason = reason;
+          _checkingAvailability = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _checkingAvailability = false);
+    }
+  }
+
+  Future<void> _pickTime() async {
+    final picked = await showTimePicker(
       context: context,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Center(
-              child: Container(
-                width: 38,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: Colors.grey.shade300,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-            const SizedBox(height: 14),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  child: Text(
-                    context.l10n.cancel,
-                    style: const TextStyle(
-                      color: Color(0xFF64748B),
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-                Text(
-                  context.l10n.isIndonesian ? 'Pilih Jam Kunjungan' : 'Select Visit Time',
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w800,
-                    color: Color(0xFF0F172A),
-                  ),
-                ),
-                TextButton(
-                  onPressed: () {
-                    setState(() {
-                      _selectedTime = TimeOfDay(
-                        hour: tempDateTime.hour,
-                        minute: tempDateTime.minute,
-                      );
-                    });
-                    Navigator.pop(ctx);
-                  },
-                  child: Text(
-                    context.l10n.apply,
-                    style: const TextStyle(
-                      color: Color(0xFF0F172A),
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              height: 200,
-              child: CupertinoDatePicker(
-                mode: CupertinoDatePickerMode.time,
-                use24hFormat: true,
-                initialDateTime: tempDateTime,
-                onDateTimeChanged: (newDateTime) {
-                  tempDateTime = newDateTime;
-                },
-              ),
-            ),
-          ],
-        ),
-      ),
+      initialTime: _selectedTime,
+      builder: (context, child) {
+        return MediaQuery(
+          data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: true),
+          child: child ?? const SizedBox(),
+        );
+      },
     );
+    if (picked != null) {
+      setState(() => _selectedTime = picked);
+      _checkMitraAvailability();
+    }
   }
 
   void _showAddressPicker() {
@@ -720,6 +764,7 @@ class _JasaBookingScreenState extends State<JasaBookingScreen> {
   }
 
   Future<void> _goToPaymentStep() async {
+    final isIndo = context.l10n.isIndonesian;
     final address = _addressController.text.trim();
     if (address.isEmpty) {
       _showMessage('Alamat lengkap pengerjaan wajib diisi.', isError: true);
@@ -763,13 +808,36 @@ class _JasaBookingScreenState extends State<JasaBookingScreen> {
       } catch (_) {}
     }
 
-    final schedule = DateTime(
-      _selectedDate.year,
-      _selectedDate.month,
-      _selectedDate.day,
-      _selectedTime.hour,
-      _selectedTime.minute,
-    );
+    await _checkMitraAvailability();
+    if (!mounted) return;
+    if (_isMitraBusy) {
+      _showMessage(
+        _busyReason ??
+            (isIndo
+                ? 'Mitra sedang tidak tersedia pada jadwal yang dipilih.'
+                : 'Partner is unavailable for the selected schedule.'),
+        isError: true,
+      );
+      return;
+    }
+
+    final now = DateTime.now();
+    final isTodayBooking = _selectedDate.year == now.year &&
+        _selectedDate.month == now.month &&
+        _selectedDate.day == now.day;
+    final schedule = isTodayBooking
+        ? now
+        : DateTime(
+            _selectedDate.year,
+            _selectedDate.month,
+            _selectedDate.day,
+            _selectedTime.hour,
+            _selectedTime.minute,
+          );
+
+    final serviceNote = isIndo
+        ? '[Layanan Harian Penuh (1 Pelanggan 1 Hari)]'
+        : '[Full-Day Service (1 Customer per Day)]';
 
     final fullFormattedLocation = [
       if (_labelController.text.trim().isNotEmpty)
@@ -798,7 +866,10 @@ class _JasaBookingScreenState extends State<JasaBookingScreen> {
           icon: widget.icon,
           location: fullFormattedLocation,
           schedule: schedule,
-          note: _noteController.text.trim(),
+          note: [
+            serviceNote,
+            if (_noteController.text.trim().isNotEmpty) _noteController.text.trim(),
+          ].join('\n'),
           selectedVoucher: _selectedVoucher,
           visitPriceRaw: _visitPriceRaw,
           discountAmount: _discountAmount,
@@ -842,9 +913,19 @@ class _JasaBookingScreenState extends State<JasaBookingScreen> {
       body: SafeArea(
         child: Stack(
           children: [
-            ListView(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
-              children: [
+            RefreshIndicator(
+              color: KetokColors.primary,
+              onRefresh: () async {
+                await Future.wait([
+                  _loadUserVouchers(),
+                  _loadSavedAddresses(),
+                  _checkMitraAvailability(),
+                ]);
+              },
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
+                children: [
                 _buildServiceSummary(),
                 const SizedBox(height: 20),
                 _sectionTitle(
@@ -857,7 +938,7 @@ class _JasaBookingScreenState extends State<JasaBookingScreen> {
                   Icons.calendar_today_outlined,
                   isIndo ? 'Jadwal Kedatangan Teknisi' : 'Technician Arrival Schedule',
                 ),
-                _buildScheduleCard(),
+                _buildScheduleCard(isIndo),
                 const SizedBox(height: 20),
                 _sectionTitle(
                   Icons.edit_note_rounded,
@@ -878,17 +959,38 @@ class _JasaBookingScreenState extends State<JasaBookingScreen> {
                 _buildCostCard(isIndo),
               ],
             ),
+          ),
             Positioned(
               left: 10,
               right: 10,
               bottom: 10,
               child: FilledButton.icon(
-                onPressed: _goToPaymentStep,
-                icon: const Icon(Icons.arrow_forward_rounded),
-                label: Text(isIndo ? 'Lanjut ke Pembayaran' : 'Proceed to Payment'),
+                onPressed: (_checkingAvailability || _isMitraBusy)
+                    ? null
+                    : _goToPaymentStep,
+                icon: Icon(
+                  _isMitraBusy
+                      ? Icons.block_rounded
+                      : Icons.arrow_forward_rounded,
+                ),
+                label: Text(
+                  _checkingAvailability
+                      ? (isIndo
+                          ? 'Memeriksa Ketersediaan...'
+                          : 'Checking Availability...')
+                      : _isMitraBusy
+                          ? (isIndo
+                              ? 'Jadwal Tidak Tersedia'
+                              : 'Schedule Unavailable')
+                          : (isIndo
+                              ? 'Lanjut ke Pembayaran'
+                              : 'Proceed to Payment'),
+                ),
                 style: FilledButton.styleFrom(
                   backgroundColor: const Color(0xFF171717),
                   foregroundColor: Colors.white,
+                  disabledBackgroundColor: const Color(0xFFE2E8F0),
+                  disabledForegroundColor: const Color(0xFF64748B),
                   minimumSize: const Size.fromHeight(48),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(10),
@@ -1088,29 +1190,321 @@ class _JasaBookingScreenState extends State<JasaBookingScreen> {
     ),
   );
 
-  Widget _buildScheduleCard() => QuickMenuCard(
-    child: Row(
-      children: [
-        Expanded(
-          child: OutlinedButton.icon(
-            onPressed: _pickDate,
-            icon: const Icon(Icons.event_outlined),
-            label: Text(
-              '${_selectedDate.day}/${_selectedDate.month}/${_selectedDate.year}',
+  Widget _buildScheduleCard(bool isIndo) {
+    final months = isIndo
+        ? const [
+            'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+            'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+          ]
+        : const [
+            'January', 'February', 'March', 'April', 'May', 'June',
+            'July', 'August', 'September', 'October', 'November', 'December'
+          ];
+    final days = isIndo
+        ? const ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Minggu']
+        : const ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+
+    final dayName = days[_selectedDate.weekday - 1];
+    final formattedDate = '$dayName, ${_selectedDate.day} ${months[_selectedDate.month - 1]} ${_selectedDate.year}';
+    final minuteStr = _selectedTime.minute.toString().padLeft(2, '0');
+    final hourStr = _selectedTime.hour.toString().padLeft(2, '0');
+    final formattedTime = '$hourStr:$minuteStr ${isIndo ? 'WIB' : 'UTC+7'}';
+
+    return QuickMenuCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // 1. Pilih Tanggal Kunjungan
+          InkWell(
+            onTap: _pickDate,
+            borderRadius: BorderRadius.circular(12),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF8FAFC),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFE2E8F0)),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: KetokColors.primary.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: const Icon(Icons.calendar_month_rounded, color: KetokColors.primary, size: 20),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          isIndo ? 'Tanggal Layanan (Sehari Penuh)' : 'Service Date (Full Day)',
+                          style: const TextStyle(fontSize: 11, color: Color(0xFF64748B), fontWeight: FontWeight.w500),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          formattedDate,
+                          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: Color(0xFF0F172A)),
+                        ),
+                      ],
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: _pickDate,
+                    icon: const Icon(Icons.edit_calendar_outlined, size: 16),
+                    label: Text(
+                      isIndo ? 'Ubah' : 'Change',
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                    ),
+                    style: TextButton.styleFrom(
+                      foregroundColor: KetokColors.primary,
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: OutlinedButton.icon(
-            onPressed: _pickTime,
-            icon: const Icon(Icons.schedule_outlined),
-            label: Text(_selectedTime.format(context)),
+          const SizedBox(height: 14),
+
+          // 2. Status Ketersediaan Mitra (Full Day Status)
+          if (_checkingAvailability)
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF8FAFC),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFE2E8F0)),
+              ),
+              child: Row(
+                children: [
+                  const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  const SizedBox(width: 12),
+                  Text(
+                    isIndo ? 'Memeriksa status ketersediaan mitra...' : 'Checking partner availability...',
+                    style: const TextStyle(fontSize: 12.5, color: Color(0xFF64748B), fontWeight: FontWeight.w600),
+                  ),
+                ],
+              ),
+            )
+          else if (_isMitraBusy)
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFEF2F2),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFFCA5A5)),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFEE2E2),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: const Icon(Icons.event_busy_rounded, color: Color(0xFFDC2626), size: 22),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Text(
+                              isIndo ? 'Mitra Sedang Tidak Tersedia' : 'Partner Unavailable',
+                              style: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF991B1B),
+                              ),
+                            ),
+                            const Spacer(),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFDC2626),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                isIndo ? 'Penuh' : 'Full',
+                                style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: Colors.white),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          _busyReason ??
+                              (isIndo
+                                  ? 'Mitra sedang pengerjaan di pelanggan lain pada tanggal ini. Mitra baru tersedia kembali setelah kedua pihak mengonfirmasi selesai.'
+                                  : 'Partner is currently working on another order on this date. Available again once confirmed completed.'),
+                          style: const TextStyle(fontSize: 11.5, color: Color(0xFFB91C1C), height: 1.35),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF0FDF4),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFF86EFAC)),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFDCFCE7),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: const Icon(Icons.verified_rounded, color: Color(0xFF16A34A), size: 22),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Text(
+                              isIndo ? 'Mitra Tersedia Sepanjang Hari' : 'Partner Available Full Day',
+                              style: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF166534),
+                              ),
+                            ),
+                            const Spacer(),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF16A34A),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                isIndo ? 'Tersedia' : 'Available',
+                                style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: Colors.white),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          isIndo
+                              ? 'Mitra belum memiliki pesanan aktif pada hari ini dan siap melayani pengerjaan Anda secara eksklusif.'
+                              : 'Partner has no active bookings on this date and is ready to serve you exclusively.',
+                          style: const TextStyle(fontSize: 11.5, color: Color(0xFF15803D), height: 1.35),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          const SizedBox(height: 14),
+
+          // 3. Estimasi Jam Kedatangan
+          InkWell(
+            onTap: _pickTime,
+            borderRadius: BorderRadius.circular(12),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFE2E8F0)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.schedule_rounded, color: Color(0xFF64748B), size: 20),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          isIndo ? 'Rencana Jam Kedatangan' : 'Estimated Arrival Time',
+                          style: const TextStyle(fontSize: 11, color: Color(0xFF64748B), fontWeight: FontWeight.w500),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          formattedTime,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                            color: _isMitraBusy ? const Color(0xFF94A3B8) : const Color(0xFF0F172A),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: _pickTime,
+                    icon: const Icon(Icons.access_time_outlined, size: 16),
+                    label: Text(
+                      isIndo ? 'Atur Jam' : 'Set Time',
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                    ),
+                    style: TextButton.styleFrom(
+                      foregroundColor: KetokColors.primary,
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
-        ),
-      ],
-    ),
-  );
+          const SizedBox(height: 14),
+
+          // 4. Info Kebijakan 1 Hari 1 Pesanan
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color(0xFFEFF6FF),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFBFDBFE)),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Icon(Icons.info_outline_rounded, color: Color(0xFF2563EB), size: 18),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    isIndo
+                        ? 'Kebijakan 1 Pelanggan Sehari Penuh: Saat ada yang memesan, mitra otomatis tidak tersedia bagi pelanggan lain sepanjang hari tersebut, dan baru akan tersedia kembali setelah pengerjaan selesai dikonfirmasi oleh pengguna dan mitra.'
+                        : 'Full-day policy: Once an order is placed, the partner is unavailable for other customers all day until confirmed completed by both customer and partner.',
+                    style: const TextStyle(fontSize: 11.5, color: Color(0xFF1E40AF), height: 1.35),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget _buildNoteCard(bool isIndo) => QuickMenuCard(
     child: TextField(

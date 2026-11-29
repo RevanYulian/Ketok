@@ -17,6 +17,7 @@ class _NotifikasiScreenState extends State<NotifikasiScreen> {
   bool _loading = true;
   String? _errorMessage;
   List<_AppNotification> _notifications = [];
+  RealtimeChannel? _realtimeChannel;
 
   @override
   void initState() {
@@ -24,6 +25,27 @@ class _NotifikasiScreenState extends State<NotifikasiScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _loadNotifications();
     });
+  }
+
+  @override
+  void dispose() {
+    _realtimeChannel?.unsubscribe();
+    super.dispose();
+  }
+
+  void _subscribeRealtime(int userId) {
+    if (_realtimeChannel != null) return;
+    _realtimeChannel = Supabase.instance.client
+        .channel('pelanggan_notifikasi_screen_$userId')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'notifikasi',
+          callback: (payload) {
+            if (mounted) _loadNotifications();
+          },
+        )
+        .subscribe();
   }
 
   Future<void> _loadNotifications() async {
@@ -39,6 +61,7 @@ class _NotifikasiScreenState extends State<NotifikasiScreen> {
           .maybeSingle();
       final userId = profile?['id_user'];
       if (userId is! int) throw Exception(isIndo ? 'Profil pengguna belum tersedia.' : 'User profile not available.');
+      _subscribeRealtime(userId);
 
       final notifications = <_AppNotification>[];
 

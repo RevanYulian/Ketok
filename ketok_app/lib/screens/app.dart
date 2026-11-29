@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../services/google_auth_service.dart';
 import '../widgets/ketok_app_bar.dart';
 import '../widgets/ketok_nav_bar.dart';
 import 'beranda_screen.dart';
@@ -10,14 +11,16 @@ import 'profile_screen.dart';
 import 'notifikasi_screen.dart';
 
 class KetokMainScreen extends StatefulWidget {
-  const KetokMainScreen({super.key});
+  final int initialIndex;
+
+  const KetokMainScreen({super.key, this.initialIndex = 0});
 
   @override
   State<KetokMainScreen> createState() => _KetokMainScreenState();
 }
 
 class _KetokMainScreenState extends State<KetokMainScreen> {
-  int _selectedIndex = 0;
+  late int _selectedIndex;
   String _userName = 'K';
   String _userEmail = '';
   String _phoneNumber = '';
@@ -26,6 +29,7 @@ class _KetokMainScreenState extends State<KetokMainScreen> {
   @override
   void initState() {
     super.initState();
+    _selectedIndex = widget.initialIndex;
     _loadUserProfile();
     checkGlobalUnreadNotifications();
   }
@@ -36,11 +40,67 @@ class _KetokMainScreenState extends State<KetokMainScreen> {
     if (user == null) return;
 
     try {
-      final profile = await client
+      var profile = await client
           .from('users')
-          .select('nama, email, nomor_telepon, foto_profil')
+          .select('id_user, nama, email, nomor_telepon, foto_profil')
           .eq('auth_uid', user.id)
           .maybeSingle();
+
+      // Jika login via Google/OAuth dan email sudah ada sebelumnya tanpa auth_uid, tautkan
+      if (profile == null && user.email != null) {
+        final byEmail = await client
+            .from('users')
+            .select('id_user, nama, email, nomor_telepon, foto_profil')
+            .eq('email', user.email!)
+            .maybeSingle();
+        if (byEmail != null) {
+          final avatarUrl = (user.userMetadata?['avatar_url'] ??
+                  user.userMetadata?['picture'])
+              ?.toString();
+          await client.from('users').update({
+            'auth_uid': user.id,
+            if ((byEmail['foto_profil'] as String?)?.isNotEmpty != true &&
+                avatarUrl != null &&
+                avatarUrl.isNotEmpty)
+              'foto_profil': avatarUrl,
+          }).eq('id_user', byEmail['id_user']);
+          profile = await client
+              .from('users')
+              .select('id_user, nama, email, nomor_telepon, foto_profil')
+              .eq('auth_uid', user.id)
+              .maybeSingle();
+        }
+      }
+
+      // Jika benar-benar akun Google/OAuth baru dan belum ada di tabel users, buat otomatis
+      if (profile == null) {
+        final metaName =
+            (user.userMetadata?['full_name'] ?? user.userMetadata?['name'])
+                ?.toString()
+                .trim();
+        final fallbackName = (metaName != null && metaName.isNotEmpty)
+            ? metaName
+            : (user.email?.split('@').first ?? 'Pengguna Ketok');
+        final avatarUrl = (user.userMetadata?['avatar_url'] ??
+                user.userMetadata?['picture'])
+            ?.toString();
+        try {
+          await client.from('users').insert({
+            'nama': fallbackName,
+            'email': user.email ?? '${user.id}@ketok.local',
+            'role': 'pengguna',
+            'auth_uid': user.id,
+            if (avatarUrl != null && avatarUrl.isNotEmpty)
+              'foto_profil': avatarUrl,
+            'terakhir_aktif': DateTime.now().toUtc().toIso8601String(),
+          });
+          profile = await client
+              .from('users')
+              .select('id_user, nama, email, nomor_telepon, foto_profil')
+              .eq('auth_uid', user.id)
+              .maybeSingle();
+        } catch (_) {}
+      }
 
       // Perbarui waktu terakhir aktif pengguna secara asinkron
       client
@@ -76,7 +136,9 @@ class _KetokMainScreenState extends State<KetokMainScreen> {
     body: IndexedStack(
       index: _selectedIndex,
       children: [
-        const BerandaScreen(),
+        BerandaScreen(
+          userName: _userName != 'K' ? _userName : null,
+        ),
         const PesananScreen(),
         const ChatScreen(),
         KetokProfileScreen(
@@ -85,7 +147,10 @@ class _KetokMainScreenState extends State<KetokMainScreen> {
           phoneNumber: _phoneNumber,
           photoUrl: _photoUrl,
           onProfileUpdated: _loadUserProfile,
-          onLogout: () => Supabase.instance.client.auth.signOut(),
+          onLogout: () async {
+            await GoogleAuthService.signOut();
+            await Supabase.instance.client.auth.signOut();
+          },
         ),
       ],
     ),

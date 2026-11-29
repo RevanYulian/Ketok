@@ -56,8 +56,12 @@ class BantuanScreen extends StatelessWidget {
         backgroundColor: Colors.white,
         surfaceTintColor: Colors.transparent,
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
+      body: RefreshIndicator(
+        onRefresh: () async => AppConfigService.instance.loadConfig(),
+        color: KetokColors.darkPrimary,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(16),
         children: [
           ...faqs.map((f) => _FaqItem(question: f.$1, answer: f.$2)),
           const SizedBox(height: 24),
@@ -157,8 +161,9 @@ class BantuanScreen extends StatelessWidget {
           ),
         ],
       ),
-    );
-  }
+    ),
+  );
+}
 }
 
 class _FaqItem extends StatelessWidget {

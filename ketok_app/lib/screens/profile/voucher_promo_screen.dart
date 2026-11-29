@@ -224,13 +224,6 @@ class _VoucherPromoScreenState extends State<VoucherPromoScreen> {
             color: Color(0xFF0F172A),
           ),
         ),
-        actions: [
-          IconButton(
-            onPressed: _loadVouchers,
-            icon: const Icon(Icons.refresh_rounded),
-            tooltip: isIndo ? 'Muat ulang' : 'Refresh',
-          ),
-        ],
       ),
       body: RefreshIndicator(
         onRefresh: _loadVouchers,

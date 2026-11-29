@@ -7,10 +7,17 @@ class TipDetailScreen extends StatelessWidget {
 
   const TipDetailScreen({super.key, required this.tip});
 
+  String _normalizeNewlines(String text) => text
+      .replaceAll(r'\r\n', '\n')
+      .replaceAll(r'\n', '\n')
+      .replaceAll('\r\n', '\n');
+
   @override
   Widget build(BuildContext context) {
-    final title = tip['judul'] as String? ?? 'Tip & Artikel';
-    final content = (tip['isi'] as String?) ?? tip['ringkasan'] as String? ?? '';
+    final title = _normalizeNewlines(tip['judul'] as String? ?? 'Artikel');
+    final content = _normalizeNewlines(
+      (tip['isi'] as String?) ?? tip['ringkasan'] as String? ?? '',
+    );
     final date = tip['dibuat_pada'];
 
     String formattedDate = '';
@@ -25,8 +32,12 @@ class TipDetailScreen extends StatelessWidget {
         backgroundColor: Colors.white,
         surfaceTintColor: Colors.transparent,
       ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(20.0),
+      body: RefreshIndicator(
+        onRefresh: () async => Future.delayed(const Duration(milliseconds: 300)),
+        color: KetokColors.darkPrimary,
+        child: SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(20.0),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -73,6 +84,7 @@ class TipDetailScreen extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
+    ),
+  );
+}
 }

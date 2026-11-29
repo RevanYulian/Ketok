@@ -142,8 +142,12 @@ class _UbahSandiScreenState extends State<UbahSandiScreen> {
         surfaceTintColor: Colors.transparent,
         elevation: 0.5,
       ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(24.0),
+      body: RefreshIndicator(
+        onRefresh: () async => Future.delayed(const Duration(milliseconds: 300)),
+        color: const Color(0xFF0F172A),
+        child: SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(24.0),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -237,6 +241,7 @@ class _UbahSandiScreenState extends State<UbahSandiScreen> {
           ],
         ),
       ),
-    );
-  }
+    ),
+  );
+}
 }

@@ -4,15 +4,18 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../l10n/app_localizations.dart';
 import '../widgets/ketok_colors.dart';
 import '../widgets/ketok_app_bar.dart';
+import 'chat_screen.dart';
 import 'pesanan_detail_screen.dart';
 import 'quick_menu/quick_menu_shared.dart';
 
 class PesananScreen extends StatefulWidget {
   final VoidCallback? onNotificationTap;
+  final VoidCallback? onOrdersUpdated;
 
   const PesananScreen({
     super.key,
     this.onNotificationTap,
+    this.onOrdersUpdated,
   });
 
   @override
@@ -24,6 +27,7 @@ class _PesananScreenState extends State<PesananScreen> {
   bool _loading = true;
   String? _errorMessage;
   List<Map<String, dynamic>> _orders = [];
+  RealtimeChannel? _realtimeChannel;
 
   static const _background = KetokColors.bgColor;
   static const _primary = KetokColors.darkPrimary;
@@ -34,6 +38,28 @@ class _PesananScreenState extends State<PesananScreen> {
   void initState() {
     super.initState();
     _loadOrders();
+  }
+
+  @override
+  void dispose() {
+    _realtimeChannel?.unsubscribe();
+    super.dispose();
+  }
+
+  void _subscribeRealtime(int mitraId) {
+    if (_realtimeChannel != null) return;
+    _realtimeChannel = Supabase.instance.client
+        .channel('mitra_pesanan_screen_$mitraId')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'pesanan',
+          callback: (payload) {
+            debugPrint('Realtime pesanan event in PesananScreen: ${payload.eventType}');
+            if (mounted) _loadOrders();
+          },
+        )
+        .subscribe();
   }
 
   @override
@@ -63,13 +89,14 @@ class _PesananScreenState extends State<PesananScreen> {
       if (mitraId == null) {
         throw Exception('Profil Mitra belum terhubung ke akun ini.');
       }
+      _subscribeRealtime(mitraId as int);
       final rows = await client
           .from('pesanan')
           .select(
-            'id_pesanan, pengguna_id, katagori_id, status, lokasi, jadwal, catatan, biaya_kunjungan, status_persetujuan_biaya',
+            'id_pesanan, pengguna_id, katagori_id, status, lokasi, jadwal, catatan, biaya_kunjungan, status_persetujuan_biaya, riwayat_dibintangi_mitra',
           )
           .eq('mitra_id', mitraId)
-          .order('jadwal', ascending: false);
+          .order('id_pesanan', ascending: false);
 
       final loadedOrders = <Map<String, dynamic>>[];
       for (final row in rows) {
@@ -85,7 +112,7 @@ class _PesananScreenState extends State<PesananScreen> {
             .maybeSingle();
         final payment = await client
             .from('invoice')
-            .select('jumlah_biaya, biaya_kunjungan, biaya_jasa, biaya_sparepart')
+            .select('jumlah_biaya, biaya_kunjungan, biaya_jasa, biaya_sparepart, status_bayar')
             .eq('pesanan_id', row['id_pesanan'])
             .maybeSingle();
 
@@ -113,15 +140,33 @@ class _PesananScreenState extends State<PesananScreen> {
           'biaya_kunjungan': row['biaya_kunjungan'] ?? payment?['biaya_kunjungan'] ?? priceVal,
           'biaya_jasa': payment?['biaya_jasa'],
           'biaya_sparepart': payment?['biaya_sparepart'],
+          'status_bayar': payment?['status_bayar'] ?? 'lunas',
           'status_persetujuan_biaya': row['status_persetujuan_biaya'] ?? 'menunggu_estimasi',
         });
       }
+
+      loadedOrders.sort((a, b) {
+        final aActive = !{'selesai', 'dibatalkan'}.contains(
+          a['status'] as String? ?? '',
+        );
+        final bActive = !{'selesai', 'dibatalkan'}.contains(
+          b['status'] as String? ?? '',
+        );
+        if (aActive != bActive) return aActive ? -1 : 1;
+        final aStar = a['riwayat_dibintangi_mitra'] == true;
+        final bStar = b['riwayat_dibintangi_mitra'] == true;
+        if (aStar != bStar) return aStar ? -1 : 1;
+        final aId = (a['id_pesanan'] as num?)?.toInt() ?? 0;
+        final bId = (b['id_pesanan'] as num?)?.toInt() ?? 0;
+        return bId.compareTo(aId);
+      });
 
       if (!mounted) return;
       setState(() {
         _orders = loadedOrders;
         _loading = false;
       });
+      widget.onOrdersUpdated?.call();
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -133,6 +178,11 @@ class _PesananScreenState extends State<PesananScreen> {
 
   List<Map<String, dynamic>> get _filteredOrders {
     if (_selectedFilter == 0) return _orders;
+    if (_selectedFilter == 4) {
+      return _orders
+          .where((order) => order['riwayat_dibintangi_mitra'] == true)
+          .toList();
+    }
     return _orders.where((order) {
       final status = order['status'] as String? ?? '';
       if (_selectedFilter == 1) {
@@ -157,7 +207,7 @@ class _PesananScreenState extends State<PesananScreen> {
 
   String _formatDate(dynamic value, [bool isIndo = true]) {
     if (value == null) return '-';
-    final date = DateTime.tryParse(value.toString());
+    final date = DateTime.tryParse(value.toString())?.toLocal();
     if (date == null) return value.toString();
     final months = isIndo
         ? const [
@@ -229,6 +279,7 @@ class _PesananScreenState extends State<PesananScreen> {
           Expanded(
             child: RefreshIndicator(
               onRefresh: _loadOrders,
+              color: KetokColors.darkPrimary,
               child: SingleChildScrollView(
                 physics: const AlwaysScrollableScrollPhysics(),
                 child: Column(
@@ -254,7 +305,8 @@ class _PesananScreenState extends State<PesananScreen> {
                                     index < _filteredOrders.length;
                                     index++
                                   ) ...[
-                                    if (index > 0) const SizedBox(height: 14),
+                                    if (index > 0)
+                                      const SizedBox(height: 14),
                                     _buildOrderCardFromData(
                                       context,
                                       _filteredOrders[index],
@@ -341,11 +393,14 @@ class _PesananScreenState extends State<PesananScreen> {
     final l10n = context.l10n;
     final status = order['status'] as String? ?? '';
     final active = _isActive(status);
+    final isUnpaid = order['status_bayar'] == 'menunggu' && status != 'dibatalkan';
     return _buildOrderCard(
       context: context,
       order: order,
-      status: _statusLabel(context, status),
-      statusColor: _statusColor(status),
+      status: isUnpaid
+          ? (l10n.isIndonesian ? 'Menunggu Pembayaran' : 'Awaiting Payment')
+          : _statusLabel(context, status),
+      statusColor: isUnpaid ? const Color(0xFFD97706) : _statusColor(status),
       reference: active
           ? '${l10n.navOrders} #${order['id_pesanan']}'
           : _formatDate(order['jadwal'], l10n.isIndonesian),
@@ -358,47 +413,109 @@ class _PesananScreenState extends State<PesananScreen> {
     );
   }
 
-  Future<void> _completeOrder(int orderId) async {
-    final l10n = context.l10n;
+  Future<void> _toggleOrderStar(int orderId, bool currentStarred) async {
+    final isIndo = context.l10n.isIndonesian;
+    final nextStar = !currentStarred;
     try {
-      final client = Supabase.instance.client;
-      final authUser = client.auth.currentUser;
-      if (authUser == null) throw Exception(l10n.isIndonesian ? 'Sesi login tidak ditemukan.' : 'Login session not found.');
-
-      final profile = await client
-          .from('users')
-          .select('id_user')
-          .eq('auth_uid', authUser.id)
-          .maybeSingle();
-      final mitraId = profile?['id_user'];
-      if (mitraId == null) throw Exception(l10n.isIndonesian ? 'Profil Mitra tidak ditemukan.' : 'Partner profile not found.');
-
-      final updated = await client
+      await Supabase.instance.client
           .from('pesanan')
-          .update({'status': 'selesai'})
-          .eq('id_pesanan', orderId)
-          .eq('mitra_id', mitraId)
-          .neq('status', 'selesai')
-          .neq('status', 'dibatalkan')
-          .select('id_pesanan');
-      if (updated.isEmpty) throw Exception(l10n.isIndonesian ? 'Pesanan tidak dapat diselesaikan.' : 'Order could not be completed.');
-
-      await client
-          .from('invoice')
-          .update({'status_bayar': 'lunas'})
-          .eq('pesanan_id', orderId);
+          .update({'riwayat_dibintangi_mitra': nextStar})
+          .eq('id_pesanan', orderId);
       if (!mounted) return;
       await _loadOrders();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(l10n.isIndonesian ? 'Pesanan berhasil diselesaikan.' : 'Order completed successfully.')),
+        SnackBar(
+          content: Text(
+            nextStar
+                ? (isIndo
+                    ? 'Pesanan #$orderId ditandai bintang.'
+                    : 'Order #$orderId starred.')
+                : (isIndo
+                    ? 'Bintang pesanan #$orderId dihapus.'
+                    : 'Star removed from #$orderId.'),
+          ),
+          backgroundColor: const Color(0xFF0F172A),
+        ),
       );
-    } catch (error) {
+    } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(l10n.isIndonesian ? 'Pesanan gagal diselesaikan: $error' : 'Failed to complete order: $error')),
+        SnackBar(
+          content: Text(
+            isIndo
+                ? 'Gagal memperbarui bintang: $e'
+                : 'Failed to update star: $e',
+          ),
+          backgroundColor: Colors.red,
+        ),
       );
     }
+  }
+
+  void _showOrderActionsSheet(Map<String, dynamic> order) {
+    final orderId = order['id_pesanan'] as int?;
+    if (orderId == null) return;
+    final isIndo = context.l10n.isIndonesian;
+    final isStarred = order['riwayat_dibintangi_mitra'] == true;
+    final title = order['category_name'] as String? ?? 'Pesanan';
+
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 38,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: Colors.grey.shade300,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                '#$orderId • $title',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF64748B),
+                ),
+              ),
+              const SizedBox(height: 8),
+              ListTile(
+                leading: Icon(
+                  isStarred ? Icons.star_rounded : Icons.star_outline_rounded,
+                  color: const Color(0xFFF59E0B),
+                ),
+                title: Text(
+                  isStarred
+                      ? (isIndo ? 'Hapus Bintang' : 'Remove Star')
+                      : (isIndo ? 'Bintangi Pesanan' : 'Star Order'),
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _toggleOrderStar(orderId, isStarred);
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _buildHeader() {
@@ -409,36 +526,37 @@ class _PesananScreenState extends State<PesananScreen> {
 
   Widget _buildFilters(BuildContext context) {
     final l10n = context.l10n;
-    final filters = [l10n.tabAll, l10n.tabInProgress, l10n.tabCompleted, l10n.tabCancelled];
+    final filters = [
+      l10n.tabAll,
+      l10n.tabInProgress,
+      l10n.tabCompleted,
+      l10n.tabCancelled,
+      l10n.isIndonesian ? 'Berbintang' : 'Starred',
+    ];
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      width: double.infinity,
       decoration: const BoxDecoration(
         color: Colors.white,
         border: Border(bottom: BorderSide(color: Color(0xFFE5E7EB))),
       ),
-      child: Row(
-        children: List.generate(filters.length, (index) {
-          final selected = _selectedFilter == index;
-          return Expanded(
-            child: Padding(
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: Row(
+          children: List.generate(filters.length, (index) {
+            final selected = _selectedFilter == index;
+            return Padding(
               padding: EdgeInsets.only(
                 right: index == filters.length - 1 ? 0 : 8,
               ),
               child: ChoiceChip(
-                label: SizedBox(
-                  width: double.infinity,
-                  child: Text(
-                    filters[index],
-                    textAlign: TextAlign.center,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
+                label: Text(filters[index]),
                 selected: selected,
                 onSelected: (_) => setState(() => _selectedFilter = index),
                 showCheckmark: false,
                 labelStyle: TextStyle(
                   color: selected ? Colors.white : _muted,
-                  fontSize: 11,
+                  fontSize: 11.5,
                   fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                 ),
                 backgroundColor: _soft,
@@ -447,11 +565,14 @@ class _PesananScreenState extends State<PesananScreen> {
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(22),
                 ),
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 7),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 7,
+                ),
               ),
-            ),
-          );
-        }),
+            );
+          }),
+        ),
       ),
     );
   }
@@ -470,60 +591,86 @@ class _PesananScreenState extends State<PesananScreen> {
     bool active = false,
   }) {
     final l10n = context.l10n;
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white,
+    final isStarred = order['riwayat_dibintangi_mitra'] == true;
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        onTap: () async {
+          await Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => PesananDetailScreen(
+                order: order,
+                onComplete: active ? _loadOrders : null,
+              ),
+            ),
+          );
+          _loadOrders();
+        },
+        onLongPress: () => _showOrderActionsSheet(order),
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: const Color(0xFFE5E7EB)),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x0D000000),
-            blurRadius: 5,
-            offset: Offset(0, 2),
-          ),
-        ],
-      ),
-      child: Column(
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 9,
-                height: 9,
-                decoration: BoxDecoration(
-                  color: statusColor,
-                  shape: BoxShape.circle,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Icon(
-                active
-                    ? Icons.schedule_rounded
-                    : Icons.check_circle_outline_rounded,
-                color: statusColor,
-                size: 18,
-              ),
-              const SizedBox(width: 5),
-              Text(
-                status,
-                style: TextStyle(
-                  color: statusColor,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              const Spacer(),
-              Text(
-                reference,
-                style: const TextStyle(
-                  color: Color(0xFF94A3B8),
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                ),
+        child: Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: const Color(0xFFE5E7EB)),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x0D000000),
+                blurRadius: 5,
+                offset: Offset(0, 2),
               ),
             ],
           ),
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 9,
+                    height: 9,
+                    decoration: BoxDecoration(
+                      color: statusColor,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Icon(
+                    active
+                        ? Icons.schedule_rounded
+                        : Icons.check_circle_outline_rounded,
+                    color: statusColor,
+                    size: 18,
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    status,
+                    style: TextStyle(
+                      color: statusColor,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const Spacer(),
+                  if (isStarred) ...[
+                    const Icon(
+                      Icons.star_rounded,
+                      size: 18,
+                      color: Color(0xFFF59E0B),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  Text(
+                    reference,
+                    style: const TextStyle(
+                      color: Color(0xFF94A3B8),
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
           const Padding(
             padding: EdgeInsets.only(top: 12),
             child: Divider(height: 1, color: Color(0xFFE5E7EB)),
@@ -595,98 +742,99 @@ class _PesananScreenState extends State<PesananScreen> {
             ],
           ),
           const SizedBox(height: 14),
-          if (active)
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final narrow = constraints.maxWidth < 340;
-                final isApproved =
-                    order['status_persetujuan_biaya'] == 'disetujui';
-
-                final buttons = [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () async {
-                        await Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => PesananDetailScreen(
-                              order: order,
-                              onComplete: () => _completeOrder(orderId),
-                            ),
-                          ),
-                        );
-                        _loadOrders();
-                      },
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: _primary,
-                        side: const BorderSide(color: Color(0xFFE2E8F0)),
-                        padding: const EdgeInsets.symmetric(vertical: 12),
+          Row(
+            children: [
+              // Tombol 1/4 (flex: 1) untuk Chat Pelanggan
+              Expanded(
+                flex: 1,
+                child: OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => ChatScreen(
+                          initialOrderId: orderId,
+                          initialCustomerId: order['pengguna_id'] as int?,
+                          initialCustomerName: customer,
+                          initialCustomerPhotoUrl:
+                              order['customer_photo'] as String?,
+                          initialServiceName: title,
+                        ),
                       ),
-                      child: Text(l10n.isIndonesian ? 'Detail' : 'Details'),
+                    );
+                  },
+                  icon: const Icon(
+                    Icons.chat_bubble_outline_rounded,
+                    size: 16,
+                  ),
+                  label: Text(
+                    l10n.navChat,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
-                  SizedBox(width: narrow ? 0 : 10, height: narrow ? 8 : 0),
-                  Expanded(
-                    child: ElevatedButton(
-                      onPressed: isApproved
-                          ? () => _completeOrder(orderId)
-                          : () async {
-                              await Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) => PesananDetailScreen(
-                                    order: order,
-                                    openEstimasiOnStart: true,
-                                    onComplete: () => _completeOrder(orderId),
-                                  ),
-                                ),
-                              );
-                              _loadOrders();
-                            },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: _primary,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                      ),
-                      child: Text(
-                        isApproved
-                            ? (l10n.isIndonesian ? 'Selesaikan' : 'Complete')
-                            : (l10n.isIndonesian ? 'Kirim Estimasi' : 'Send Estimate'),
-                        style: const TextStyle(fontWeight: FontWeight.w700),
-                      ),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFF171717),
+                    side: const BorderSide(color: Color(0xFF171717)),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
                     ),
                   ),
-                ];
-                return narrow
-                    ? Column(children: buttons)
-                    : Row(children: buttons);
-              },
-            )
-          else
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton(
-                onPressed: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => PesananDetailScreen(order: order),
-                    ),
-                  );
-                },
-                style: OutlinedButton.styleFrom(
-                  backgroundColor: _soft,
-                  foregroundColor: _primary,
-                  side: BorderSide.none,
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                ),
-                child: Text(
-                  l10n.isIndonesian ? 'Lihat Rincian' : 'View Details',
-                  style: const TextStyle(fontWeight: FontWeight.w700),
                 ),
               ),
-            ),
+              const SizedBox(width: 8),
+
+              // Tombol 3/4 (flex: 3) untuk Detail Pesanan (Estimasi ada di dalam)
+              Expanded(
+                flex: 3,
+                child: FilledButton.icon(
+                  onPressed: () async {
+                    await Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => PesananDetailScreen(
+                          order: order,
+                          onComplete: active ? _loadOrders : null,
+                        ),
+                      ),
+                    );
+                    _loadOrders();
+                  },
+                  icon: const Icon(
+                    Icons.receipt_long_rounded,
+                    size: 18,
+                    color: Colors.white,
+                  ),
+                  label: Text(
+                    active
+                        ? (l10n.isIndonesian
+                            ? 'Detail Pesanan'
+                            : 'Order Details')
+                        : (l10n.isIndonesian
+                            ? 'Lihat Rincian'
+                            : 'View Details'),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13,
+                    ),
+                  ),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFF171717),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ],
+      ),
+        ),
       ),
     );
   }

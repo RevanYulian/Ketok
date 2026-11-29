@@ -8,8 +8,8 @@ alter table mitra_profil
   add column if not exists kota text,
   add column if not exists kecamatan text,
   add column if not exists kelurahan text,
-  add column if not exists status_verifikasi varchar(30) default 'menunggu'
-    check (status_verifikasi in ('menunggu', 'terverifikasi', 'ditolak'));
+  add column if not exists status_verifikasi varchar(30) default 'belum_upload'
+    check (status_verifikasi in ('belum_upload', 'menunggu', 'terverifikasi', 'ditolak'));
 
 -- Pastikan data lama tidak terpaksa error saat dipakai.
 update mitra_profil

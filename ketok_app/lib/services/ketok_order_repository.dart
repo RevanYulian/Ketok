@@ -7,6 +7,7 @@ class KetokOrder {
   final String title;
   final String mitraName;
   final String? mitraPhotoUrl;
+  final String? servicePhotoUrl;
   final String location;
   final String status;
   final String invoice;
@@ -23,6 +24,17 @@ class KetokOrder {
   final int? rating;
   final String? ulasanKomentar;
   final int? idUlasan;
+  final bool chatDihapusPelanggan;
+  final bool dibintangiPelanggan;
+  final bool chatDibintangiPelanggan;
+  final String paymentStatus;
+  final String? paymentMethod;
+  final String? midtransOrderId;
+  final String? midtransRedirectUrl;
+  final String estimationPaymentStatus;
+  final String? estimationPaymentMethod;
+  final String? estimasiMidtransOrderId;
+  final String? estimasiMidtransRedirectUrl;
 
   const KetokOrder({
     this.id,
@@ -30,6 +42,7 @@ class KetokOrder {
     required this.title,
     required this.mitraName,
     this.mitraPhotoUrl,
+    this.servicePhotoUrl,
     required this.location,
     required this.status,
     required this.invoice,
@@ -46,22 +59,45 @@ class KetokOrder {
     this.rating,
     this.ulasanKomentar,
     this.idUlasan,
+    this.chatDihapusPelanggan = false,
+    this.dibintangiPelanggan = false,
+    this.chatDibintangiPelanggan = false,
+    this.paymentStatus = 'lunas',
+    this.paymentMethod,
+    this.midtransOrderId,
+    this.midtransRedirectUrl,
+    this.estimationPaymentStatus = 'belum',
+    this.estimationPaymentMethod,
+    this.estimasiMidtransOrderId,
+    this.estimasiMidtransRedirectUrl,
   });
 
+  num get estimationPayableAmount => biayaJasa + biayaSparepart;
+  bool get isEstimationPaid =>
+      estimationPaymentStatus == 'lunas' || estimationPayableAmount <= 0;
+  bool get isEstimationPendingPayment =>
+      estimationPaymentStatus == 'menunggu' &&
+      estimationPayableAmount > 0 &&
+      status != 'dibatalkan' &&
+      approvalStatus != 'ditolak';
+  bool get isUnpaid => paymentStatus == 'menunggu' && status != 'dibatalkan';
   bool get isActive => !{'selesai', 'dibatalkan'}.contains(status);
   bool get hasReviewed => rating != null;
-  String get statusLabel =>
-      {
-        'menuju_lokasi': 'Mitra menuju lokasi',
-        'diproses': 'Sedang diproses',
-        'dikerjakan': 'Dalam pengerjaan',
-        'selesai': 'Selesai',
-        'dibatalkan': 'Dibatalkan',
-      }[status] ??
-      'Menunggu konfirmasi';
+  String get statusLabel {
+    if (isUnpaid) return 'Belum Bayar';
+    return {
+          'menuju_lokasi': 'Mitra menuju lokasi',
+          'diproses': 'Sedang diproses',
+          'dikerjakan': 'Dalam pengerjaan',
+          'selesai': 'Selesai',
+          'dibatalkan': 'Dibatalkan',
+        }[status] ??
+        'Menunggu konfirmasi';
+  }
 
   String localizedStatusLabel(bool isIndonesian) {
     if (isIndonesian) return statusLabel;
+    if (isUnpaid) return 'Unpaid';
     return {
       'menuju_lokasi': 'Partner on the way',
       'diproses': 'Processing',
@@ -76,6 +112,7 @@ class KetokOrder {
     Map<String, dynamic> row,
     Map<int, String> mitraNames, {
     Map<int, String?>? mitraPhotos,
+    String? servicePhotoUrl,
     Map<String, dynamic>? invoice,
     Map<String, dynamic>? ulasan,
   }) {
@@ -136,6 +173,7 @@ class KetokOrder {
           : 'Menunggu konfirmasi mitra',
       mitraPhotoUrl:
           (mitraId != null && mitraPhotos != null) ? mitraPhotos[mitraId] : null,
+      servicePhotoUrl: servicePhotoUrl,
       location: row['lokasi'] as String? ?? 'Lokasi belum diatur',
       status: row['status'] as String? ?? 'mencari_mitra',
       invoice: '#KTK-${row['id_pesanan']}',
@@ -152,6 +190,20 @@ class KetokOrder {
       rating: ulasan?['rating'] as int?,
       ulasanKomentar: ulasan?['komentar'] as String?,
       idUlasan: ulasan?['id_ulasan'] as int?,
+      chatDihapusPelanggan: row['chat_dihapus_pelanggan'] == true,
+      dibintangiPelanggan: row['riwayat_dibintangi_pelanggan'] == true,
+      chatDibintangiPelanggan: row['chat_dibintangi_pelanggan'] == true,
+      paymentStatus: (invoice?['status_bayar'] as String?) ?? 'lunas',
+      paymentMethod: invoice?['metode_bayar'] as String?,
+      midtransOrderId: invoice?['midtrans_order_id'] as String?,
+      midtransRedirectUrl: invoice?['midtrans_redirect_url'] as String?,
+      estimationPaymentStatus:
+          (invoice?['status_bayar_estimasi'] as String?) ?? 'belum',
+      estimationPaymentMethod: invoice?['estimasi_metode_bayar'] as String?,
+      estimasiMidtransOrderId:
+          invoice?['estimasi_midtrans_order_id'] as String?,
+      estimasiMidtransRedirectUrl:
+          invoice?['estimasi_midtrans_redirect_url'] as String?,
     );
   }
 
@@ -161,6 +213,7 @@ class KetokOrder {
     String? title,
     String? mitraName,
     String? mitraPhotoUrl,
+    String? servicePhotoUrl,
     String? location,
     String? status,
     String? invoice,
@@ -177,6 +230,17 @@ class KetokOrder {
     int? rating,
     String? ulasanKomentar,
     int? idUlasan,
+    bool? chatDihapusPelanggan,
+    bool? dibintangiPelanggan,
+    bool? chatDibintangiPelanggan,
+    String? paymentStatus,
+    String? paymentMethod,
+    String? midtransOrderId,
+    String? midtransRedirectUrl,
+    String? estimationPaymentStatus,
+    String? estimationPaymentMethod,
+    String? estimasiMidtransOrderId,
+    String? estimasiMidtransRedirectUrl,
   }) {
     return KetokOrder(
       id: id ?? this.id,
@@ -184,6 +248,7 @@ class KetokOrder {
       title: title ?? this.title,
       mitraName: mitraName ?? this.mitraName,
       mitraPhotoUrl: mitraPhotoUrl ?? this.mitraPhotoUrl,
+      servicePhotoUrl: servicePhotoUrl ?? this.servicePhotoUrl,
       location: location ?? this.location,
       status: status ?? this.status,
       invoice: invoice ?? this.invoice,
@@ -200,6 +265,23 @@ class KetokOrder {
       rating: rating ?? this.rating,
       ulasanKomentar: ulasanKomentar ?? this.ulasanKomentar,
       idUlasan: idUlasan ?? this.idUlasan,
+      chatDihapusPelanggan:
+          chatDihapusPelanggan ?? this.chatDihapusPelanggan,
+      dibintangiPelanggan: dibintangiPelanggan ?? this.dibintangiPelanggan,
+      chatDibintangiPelanggan:
+          chatDibintangiPelanggan ?? this.chatDibintangiPelanggan,
+      paymentStatus: paymentStatus ?? this.paymentStatus,
+      paymentMethod: paymentMethod ?? this.paymentMethod,
+      midtransOrderId: midtransOrderId ?? this.midtransOrderId,
+      midtransRedirectUrl: midtransRedirectUrl ?? this.midtransRedirectUrl,
+      estimationPaymentStatus:
+          estimationPaymentStatus ?? this.estimationPaymentStatus,
+      estimationPaymentMethod:
+          estimationPaymentMethod ?? this.estimationPaymentMethod,
+      estimasiMidtransOrderId:
+          estimasiMidtransOrderId ?? this.estimasiMidtransOrderId,
+      estimasiMidtransRedirectUrl:
+          estimasiMidtransRedirectUrl ?? this.estimasiMidtransRedirectUrl,
     );
   }
 }
@@ -223,7 +305,7 @@ class KetokOrderRepository {
   KetokOrderRepository({SupabaseClient? client})
     : _client = client ?? Supabase.instance.client;
 
-  Future<List<KetokOrder>> getOrders() async {
+  Future<List<KetokOrder>> getOrders({bool includeDeletedHistory = false}) async {
     final user = _client.auth.currentUser;
     if (user == null) return [];
     final userRows = await _client
@@ -236,7 +318,7 @@ class KetokOrderRepository {
         .from('pesanan')
         .select()
         .eq('pengguna_id', userRows.first['id_user'])
-        .order('jadwal', ascending: false);
+        .order('id_pesanan', ascending: false);
     if (rows.isEmpty) return [];
 
     final orderIds =
@@ -247,7 +329,7 @@ class KetokOrderRepository {
         final invoiceRows = await _client
             .from('invoice')
             .select(
-              'pesanan_id, jumlah_biaya, biaya_kunjungan, biaya_jasa, biaya_sparepart, status_bayar',
+              'pesanan_id, jumlah_biaya, biaya_kunjungan, biaya_jasa, biaya_sparepart, status_bayar, metode_bayar, midtrans_order_id, midtrans_redirect_url, status_bayar_estimasi, estimasi_metode_bayar, estimasi_midtrans_order_id, estimasi_midtrans_redirect_url',
             )
             .inFilter('pesanan_id', orderIds);
         for (final inv in invoiceRows) {
@@ -277,6 +359,7 @@ class KetokOrderRepository {
         .toList();
     final mitraNames = <int, String>{};
     final mitraPhotos = <int, String?>{};
+    List<Map<String, dynamic>> layananRows = const [];
     if (mitraIds.isNotEmpty) {
       final mitraRows = await _client
           .from('users')
@@ -287,19 +370,85 @@ class KetokOrderRepository {
         mitraNames[id] = row['nama'] as String? ?? 'Mitra Ketok';
         mitraPhotos[id] = row['foto_profil'] as String?;
       }
+      try {
+        final lRows = await _client
+            .from('mitra_layanan')
+            .select('mitra_id, katagori_id, nama_jasa, foto_url')
+            .inFilter('mitra_id', mitraIds);
+        layananRows = lRows
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+      } catch (_) {}
     }
-    return rows.map((row) {
+    final result = rows.map((row) {
       final orderId = row['id_pesanan'] as int? ?? 0;
       final inv = invoiceMap[orderId];
       final ulas = ulasanMap[orderId];
+      final mId = row['mitra_id'];
+      final kId = row['katagori_id'];
+      final note = row['catatan'] as String?;
+      final orderTitle = note?.isNotEmpty == true
+          ? note!.split('\n').first.replaceFirst('Jasa: ', '').trim()
+          : '';
+      final servicePhoto = mId is int
+          ? resolveServicePhotoUrl(
+              layananRows,
+              mitraId: mId,
+              categoryId: kId is int ? kId : null,
+              orderTitle: orderTitle,
+            )
+          : null;
       return KetokOrder.fromMap(
         row,
         mitraNames,
         mitraPhotos: mitraPhotos,
+        servicePhotoUrl: servicePhoto,
         invoice: inv,
         ulasan: ulas,
       );
     }).toList();
+    result.sort((a, b) {
+      if (a.isActive != b.isActive) return a.isActive ? -1 : 1;
+      if (a.dibintangiPelanggan != b.dibintangiPelanggan) {
+        return a.dibintangiPelanggan ? -1 : 1;
+      }
+      return (b.id ?? 0).compareTo(a.id ?? 0);
+    });
+    return result;
+  }
+
+  Future<void> toggleOrderStar(int orderId, bool starred) async {
+    await _client
+        .from('pesanan')
+        .update({'riwayat_dibintangi_pelanggan': starred})
+        .eq('id_pesanan', orderId);
+  }
+
+  /// Mencocokkan foto layanan milik mitra berdasarkan nama jasa atau kategori.
+  static String? resolveServicePhotoUrl(
+    List<Map<String, dynamic>> layananRows, {
+    required int mitraId,
+    required int? categoryId,
+    required String orderTitle,
+  }) {
+    final titleLower = orderTitle.trim().toLowerCase();
+    for (final s in layananRows) {
+      if (s['mitra_id'] != mitraId) continue;
+      final url = (s['foto_url'] as String?)?.trim();
+      if (url == null || url.isEmpty) continue;
+      final namaJasa = (s['nama_jasa'] as String? ?? '').trim().toLowerCase();
+      if (titleLower.isNotEmpty && namaJasa == titleLower) {
+        return url;
+      }
+    }
+    if (categoryId != null) {
+      for (final s in layananRows) {
+        if (s['mitra_id'] != mitraId || s['katagori_id'] != categoryId) continue;
+        final url = (s['foto_url'] as String?)?.trim();
+        if (url != null && url.isNotEmpty) return url;
+      }
+    }
+    return null;
   }
 
   Future<List<KetokChat>> getChats() async => (await getOrders())

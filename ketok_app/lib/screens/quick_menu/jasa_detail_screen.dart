@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../l10n/app_localizations.dart';
+import '../../utils/mitra_availability.dart';
 import '../../widgets/ketok_colors.dart';
 import '../chat_screen.dart';
 import 'jasa_booking_screen.dart';
@@ -42,14 +43,32 @@ class _JasaDetailScreenState extends State<JasaDetailScreen> {
     
     final results = await Future.wait([
       supabase.from('users').select('nama, foto_profil').eq('id_user', mitraId).maybeSingle(),
-      supabase.from('mitra_jadwal_kerja').select('*').eq('mitra_id', mitraId).eq('aktif', true).order('hari'),
+      supabase.from('mitra_jadwal_kerja').select('*').eq('mitra_id', mitraId).order('hari'),
       supabase.from('mitra_sertifikasi').select('*').eq('mitra_id', mitraId).order('nama_sertifikasi'),
+      supabase.from('mitra_profil').select('nama_usaha, status_online').eq('user_id', mitraId).maybeSingle(),
     ]);
-    
+
+    final userMap = results[0] as Map<String, dynamic>?;
+    final mitraProfilMap = results[3] as Map<String, dynamic>?;
+    final scheduleList = (results[1] as List<dynamic>)
+        .whereType<Map<String, dynamic>>()
+        .toList(growable: false);
+    final isOnline = mitraProfilMap?['status_online'] == true;
+    final availability = MitraAvailabilityEvaluator.evaluate(
+      isOnline: isOnline,
+      schedules: scheduleList,
+    );
+
     return {
-      'profile': results[0] ?? {},
-      'schedule': results[1] as List,
+      'profile': {
+        ...?userMap,
+        if (mitraProfilMap?['nama_usaha'] != null)
+          'nama_usaha': mitraProfilMap!['nama_usaha'],
+        'status_online': isOnline,
+      },
+      'schedule': scheduleList,
       'certificates': results[2] as List,
+      'availability': availability,
     };
   }
 
@@ -100,8 +119,18 @@ class _JasaDetailScreenState extends State<JasaDetailScreen> {
       body: SafeArea(
         child: Stack(
           children: [
-            SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
+            RefreshIndicator(
+              onRefresh: () async {
+                setState(() {
+                  _reviewsFuture = _loadReviews();
+                  _mitraDataFuture = _loadMitraData();
+                });
+                await Future.wait([_reviewsFuture, _mitraDataFuture]);
+              },
+              color: KetokColors.primary,
+              child: SingleChildScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -147,12 +176,18 @@ class _JasaDetailScreenState extends State<JasaDetailScreen> {
                       }
                       if (!snapshot.hasData) return const SizedBox();
 
+                      final data = snapshot.data!;
+                      final availability = data['availability'] as MitraAvailabilityResult?;
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           _buildSectionTitle(isIndo ? 'Profil Mitra' : 'Partner Profile'),
                           const SizedBox(height: 8),
-                          _buildMitraProfile(snapshot.data!['profile'] as Map<String, dynamic>, isIndo),
+                          _buildMitraProfile(
+                            data['profile'] as Map<String, dynamic>,
+                            isIndo,
+                            availability: availability,
+                          ),
                           const SizedBox(height: 24),
                         ],
                       );
@@ -228,7 +263,8 @@ class _JasaDetailScreenState extends State<JasaDetailScreen> {
                 ],
               ),
             ),
-            Positioned(
+          ),
+          Positioned(
               left: 0,
               right: 0,
               bottom: 0,
@@ -261,6 +297,9 @@ class _JasaDetailScreenState extends State<JasaDetailScreen> {
 
                           if (!context.mounted) return;
 
+                          final rawMitraId = widget.service['mitra_id'];
+                          final int? mitraId = rawMitraId is int ? rawMitraId : int.tryParse(rawMitraId?.toString() ?? '');
+
                           Navigator.push(
                             context,
                             MaterialPageRoute(
@@ -268,6 +307,7 @@ class _JasaDetailScreenState extends State<JasaDetailScreen> {
                                 initialMitraName: mitraName,
                                 initialMitraPhotoUrl: photoUrl,
                                 initialServiceName: _name,
+                                initialMitraId: mitraId,
                               ),
                             ),
                           );
@@ -287,18 +327,43 @@ class _JasaDetailScreenState extends State<JasaDetailScreen> {
                     const SizedBox(width: 8),
                     Expanded(
                       flex: 2,
-                      child: FilledButton.icon(
-                        onPressed: () => _showBookingConfirmation(context),
-                        icon: const Icon(Icons.handyman_outlined),
-                        label: Text(isIndo ? 'Panggil & Cek' : 'Book Technician'),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: const Color(0xFF171717),
-                          foregroundColor: Colors.white,
-                          minimumSize: const Size.fromHeight(48),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                        ),
+                      child: FutureBuilder<Map<String, dynamic>>(
+                        future: _mitraDataFuture,
+                        builder: (context, snapshot) {
+                          final isLoadingMitra =
+                              snapshot.connectionState == ConnectionState.waiting;
+                          final availability = snapshot.data?['availability']
+                              as MitraAvailabilityResult?;
+                          final canBook = !isLoadingMitra &&
+                              (availability == null || availability.isAvailable);
+                          final buttonLabel = isLoadingMitra
+                              ? (isIndo ? 'Memeriksa...' : 'Checking...')
+                              : (!canBook && availability != null)
+                                  ? availability.badgeLabel(isIndo)
+                                  : (isIndo ? 'Panggil & Cek' : 'Book Technician');
+
+                          return FilledButton.icon(
+                            onPressed: canBook
+                                ? () => _showBookingConfirmation(context)
+                                : null,
+                            icon: Icon(
+                              canBook
+                                  ? Icons.handyman_outlined
+                                  : Icons.schedule_rounded,
+                            ),
+                            label: Text(buttonLabel),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFF171717),
+                              foregroundColor: Colors.white,
+                              disabledBackgroundColor: const Color(0xFFE2E8F0),
+                              disabledForegroundColor: const Color(0xFF64748B),
+                              minimumSize: const Size.fromHeight(48),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                          );
+                        },
                       ),
                     ),
                   ],
@@ -415,51 +480,141 @@ class _JasaDetailScreenState extends State<JasaDetailScreen> {
     ),
   );
 
-  Widget _buildMitraProfile(Map<String, dynamic> profile, bool isIndo) {
+  Widget _buildMitraProfile(
+    Map<String, dynamic> profile,
+    bool isIndo, {
+    MitraAvailabilityResult? availability,
+  }) {
+    final namaUsaha = (profile['nama_usaha'] as String?)?.trim();
+    final isAvailable = availability?.isAvailable ?? true;
+
     return QuickMenuCard(
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          CircleAvatar(
-            radius: 24,
-            backgroundImage: profile['foto_profil'] != null ? NetworkImage(profile['foto_profil']) : null,
-            child: profile['foto_profil'] == null ? const Icon(Icons.person) : null,
+          Row(
+            children: [
+              CircleAvatar(
+                radius: 24,
+                backgroundImage: profile['foto_profil'] != null
+                    ? NetworkImage(profile['foto_profil'])
+                    : null,
+                child: profile['foto_profil'] == null
+                    ? const Icon(Icons.person)
+                    : null,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      profile['nama'] ?? (isIndo ? 'Mitra Ketok' : 'Ketok Partner'),
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 16,
+                      ),
+                    ),
+                    if (namaUsaha != null && namaUsaha.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        namaUsaha,
+                        style: const TextStyle(
+                          color: KetokColors.textMuted,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 2),
+                    Text(
+                      isIndo ? 'Mitra Terverifikasi' : 'Verified Partner',
+                      style: const TextStyle(
+                        color: KetokColors.primary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (availability != null)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isAvailable
+                        ? const Color(0xFFECFDF5)
+                        : const Color(0xFFF1F5F9),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: isAvailable
+                          ? const Color(0xFFA7F3D0)
+                          : const Color(0xFFCBD5E1),
+                    ),
+                  ),
+                  child: Text(
+                    availability.badgeLabel(isIndo),
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: isAvailable
+                          ? const Color(0xFF047857)
+                          : const Color(0xFF475569),
+                    ),
+                  ),
+                ),
+            ],
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  profile['nama'] ?? (isIndo ? 'Mitra Ketok' : 'Ketok Partner'),
-                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+          if (availability != null && !availability.isAvailable) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF1F5F9),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                availability.detailMessage(isIndo),
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: Color(0xFF475569),
+                  height: 1.35,
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  isIndo ? 'Mitra Terverifikasi' : 'Verified Partner',
-                  style: const TextStyle(color: KetokColors.primary, fontSize: 12, fontWeight: FontWeight.w600),
-                ),
-              ],
+              ),
             ),
-          ),
+          ],
         ],
       ),
     );
   }
 
   Widget _buildSchedule(List<dynamic> schedules, bool isIndo) {
-    if (schedules.isEmpty) {
-      return Text(
-        isIndo ? 'Jadwal belum diatur.' : 'No schedule configured.',
-        style: const TextStyle(color: KetokColors.textMuted),
-      );
-    }
     final days = isIndo
         ? const ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Minggu']
         : const ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+    if (schedules.isEmpty) {
+      return QuickMenuCard(
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              isIndo ? 'Setiap Hari (Default Ketok)' : 'Every Day (Default)',
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const Text('08:00 - 19:00', style: TextStyle(color: KetokColors.textMuted)),
+          ],
+        ),
+      );
+    }
     return QuickMenuCard(
       child: Column(
         children: schedules.map((s) {
           final dayName = days[(s['hari'] as int) - 1];
+          final isActiveDay = s['aktif'] == true;
           final start = (s['jam_mulai'] as String).substring(0, 5);
           final end = (s['jam_selesai'] as String).substring(0, 5);
           return Padding(
@@ -468,7 +623,13 @@ class _JasaDetailScreenState extends State<JasaDetailScreen> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(dayName, style: const TextStyle(fontWeight: FontWeight.w600)),
-                Text('$start - $end', style: const TextStyle(color: KetokColors.textMuted)),
+                Text(
+                  isActiveDay ? '$start - $end' : (isIndo ? 'Tutup' : 'Closed'),
+                  style: TextStyle(
+                    color: isActiveDay ? KetokColors.textMuted : const Color(0xFF94A3B8),
+                    fontWeight: isActiveDay ? FontWeight.w400 : FontWeight.w600,
+                  ),
+                ),
               ],
             ),
           );

@@ -4,6 +4,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../l10n/app_localizations.dart';
 import '../services/ketok_order_repository.dart';
 import '../widgets/ketok_colors.dart';
+import '../widgets/midtrans_payment_sheet.dart';
 
 class EstimasiDetailScreen extends StatefulWidget {
   final KetokOrder order;
@@ -29,6 +30,36 @@ class _EstimasiDetailScreenState extends State<EstimasiDetailScreen> {
     _order = widget.order;
   }
 
+  Future<void> _refreshOrder() async {
+    final orderId = _order.id;
+    if (orderId == null) return;
+    try {
+      final client = Supabase.instance.client;
+      final orderRow = await client
+          .from('pesanan')
+          .select()
+          .eq('id_pesanan', orderId)
+          .maybeSingle();
+      if (orderRow == null) return;
+
+      final invRow = await client
+          .from('invoice')
+          .select()
+          .eq('pesanan_id', orderId)
+          .maybeSingle();
+
+      final updated = KetokOrder.fromMap(
+        orderRow,
+        {if (_order.mitraId != null) _order.mitraId!: _order.mitraName},
+        mitraPhotos: {if (_order.mitraId != null) _order.mitraId!: _order.mitraPhotoUrl},
+        invoice: invRow,
+      );
+      if (mounted) {
+        setState(() => _order = updated);
+      }
+    } catch (_) {}
+  }
+
   String _formatPrice(num value) {
     final text = value.round().toString();
     final formatted = text.replaceAllMapped(
@@ -40,7 +71,7 @@ class _EstimasiDetailScreenState extends State<EstimasiDetailScreen> {
 
   String _formatDate(String? raw, {bool isIndo = true}) {
     if (raw == null) return '-';
-    final date = DateTime.tryParse(raw);
+    final date = DateTime.tryParse(raw)?.toLocal();
     if (date == null) return raw;
     final months = isIndo
         ? [
@@ -96,8 +127,29 @@ class _EstimasiDetailScreenState extends State<EstimasiDetailScreen> {
     });
 
     try {
+      if (approve) {
+        await _refreshOrder();
+        if (!mounted) return;
+        final paid = await payEstimationWithMidtrans(
+          context: context,
+          order: _order,
+          onPaymentCompleted: () {
+            _refreshOrder();
+            widget.onRefresh?.call();
+          },
+        );
+        if (!mounted) return;
+        setState(() => _loading = false);
+        await _refreshOrder();
+        widget.onRefresh?.call();
+        if (paid && mounted) {
+          Navigator.pop(context);
+        }
+        return;
+      }
+
       final client = Supabase.instance.client;
-      final newStatus = approve ? 'disetujui' : 'ditolak';
+      const newStatus = 'ditolak';
 
       // 1. Update tabel pesanan
       await client
@@ -110,9 +162,8 @@ class _EstimasiDetailScreenState extends State<EstimasiDetailScreen> {
         try {
           await client.from('notifikasi').insert({
             'user_id': _order.mitraId,
-            'judul': approve
-                ? 'Pelanggan telah MENYETUJUI estimasi biaya pesanan ${_order.invoice} (${_formatPrice(_order.totalCost)}). Silakan lanjutkan pengerjaan.'
-                : 'Pelanggan MENOLAK estimasi biaya pesanan ${_order.invoice}. Silakan diskusikan lebih lanjut dengan pelanggan.',
+            'judul':
+                'Pelanggan MENOLAK estimasi biaya pesanan ${_order.invoice}. Silakan diskusikan lebih lanjut dengan pelanggan.',
             'status_baca': 'belum',
           });
         } catch (_) {}
@@ -127,16 +178,11 @@ class _EstimasiDetailScreenState extends State<EstimasiDetailScreen> {
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          backgroundColor:
-              approve ? const Color(0xFF059669) : Colors.redAccent,
+          backgroundColor: Colors.redAccent,
           content: Text(
-            approve
-                ? (isIndo
-                    ? 'Estimasi biaya disetujui! Mitra akan segera melanjutkan perbaikan.'
-                    : 'Cost estimate approved! The partner will proceed with repairs.')
-                : (isIndo
-                    ? 'Estimasi biaya ditolak. Anda hanya berkewajiban membayar biaya kunjungan.'
-                    : 'Cost estimate declined. You are only required to pay the call-out fee.'),
+            isIndo
+                ? 'Estimasi biaya ditolak. Anda hanya berkewajiban membayar biaya kunjungan.'
+                : 'Cost estimate declined. You are only required to pay the call-out fee.',
           ),
         ),
       );
@@ -186,12 +232,14 @@ class _EstimasiDetailScreenState extends State<EstimasiDetailScreen> {
                     ),
                   ),
                   const SizedBox(height: 3),
-                  Text(
-                    isIndo
-                        ? 'Anda telah menyetujui total estimasi ${_formatPrice(_order.totalCost)}. Mitra dapat melanjutkan pengerjaan.'
-                        : 'You have approved the total estimate of ${_formatPrice(_order.totalCost)}. The partner may proceed with the work.',
-                    style: const TextStyle(fontSize: 12, color: Color(0xFF047857)),
-                  ),
+                    Text(
+                      isIndo
+                          ? (_order.isEstimationPaid
+                              ? 'Anda telah menyetujui dan membayar total estimasi ${_formatPrice(_order.totalCost)}${_order.estimationPaymentMethod != null ? " (${_order.estimationPaymentMethod})" : ""}. Mitra dapat melanjutkan pengerjaan.'
+                              : 'Anda telah menyetujui total estimasi ${_formatPrice(_order.totalCost)}. Mitra dapat melanjutkan pengerjaan.')
+                          : 'You have approved the total estimate of ${_formatPrice(_order.totalCost)}. The partner may proceed with the work.',
+                      style: const TextStyle(fontSize: 12, color: Color(0xFF047857)),
+                    ),
                 ],
               ),
             ),
@@ -307,8 +355,12 @@ class _EstimasiDetailScreenState extends State<EstimasiDetailScreen> {
         ),
       ),
       body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+        child: RefreshIndicator(
+          onRefresh: _refreshOrder,
+          color: KetokColors.primary,
+          child: SingleChildScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -440,20 +492,69 @@ class _EstimasiDetailScreenState extends State<EstimasiDetailScreen> {
                         Text(
                           isIndo ? 'Total Estimasi Biaya' : 'Total Estimated Cost',
                           style: const TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w800,
-                            color: KetokColors.primary,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF334155),
                           ),
                         ),
                         Text(
                           _formatPrice(_order.totalCost),
                           style: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w900,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
                             color: KetokColors.primary,
                           ),
                         ),
                       ],
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  isIndo
+                                      ? 'Tagihan Estimasi (Midtrans)'
+                                      : 'Estimation Payable (Midtrans)',
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w800,
+                                    color: KetokColors.primary,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  isIndo
+                                      ? 'Biaya Jasa + Sparepart (Kunjungan sudah dibayar)'
+                                      : 'Labor + Spare Parts (Visit fee already paid)',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: Color(0xFF64748B),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Text(
+                            _formatPrice(_order.estimationPayableAmount),
+                            style: const TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w900,
+                              color: Color(0xFF0F172A),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
@@ -584,7 +685,18 @@ class _EstimasiDetailScreenState extends State<EstimasiDetailScreen> {
                                 ),
                               )
                             : Text(
-                                isIndo ? 'Setujui Estimasi' : 'Approve Estimate',
+                                _order.estimationPayableAmount > 0
+                                    ? (_order.isEstimationPendingPayment
+                                        ? (isIndo
+                                            ? 'Bayar Estimasi'
+                                            : 'Pay Estimate')
+                                        : (isIndo
+                                            ? 'Setujui & Bayar'
+                                            : 'Approve & Pay'))
+                                    : (isIndo
+                                        ? 'Setujui Estimasi'
+                                        : 'Approve Estimate'),
+                                textAlign: TextAlign.center,
                                 style: const TextStyle(fontWeight: FontWeight.w800),
                               ),
                       ),
@@ -615,8 +727,9 @@ class _EstimasiDetailScreenState extends State<EstimasiDetailScreen> {
           ),
         ),
       ),
-    );
-  }
+    ),
+  );
+}
 
   Widget _infoRow(IconData icon, String label, String value) {
     return Padding(
