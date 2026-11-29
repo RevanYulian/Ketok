@@ -3,7 +3,7 @@
 .env.*
 !.env.example
 
-ketok_dashboard/
+Laporan/
 supabase/
 Screenshot/
 erd_ketok.drawio
